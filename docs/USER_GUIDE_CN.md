@@ -87,6 +87,28 @@ runtime = backend.runtime("device_name", index=0)
 
 输入的 shape 和 dtype 必须与模型声明一致。实际应用应使用预处理后的数据，不要照搬示例中的随机输入。
 
+### 3.1 运行已编译的整图引擎
+
+已有整图引擎时，可以用 `pyinfinitensor.engine.EngineStub` 读取配套 ONNX 模型的输入输出声明。
+它只分配主机端的 InfiniTensor 张量，跳过模型内部的节点导入和算子调度。
+调用 `stub.run()` 时，执行函数接收按名称索引的 NumPy 输入，完成设备计算和同步后返回同样按名称索引的 NumPy 输出。
+输出名称、形状和数据类型必须与模型一致。执行错误会直接传给调用者。
+
+以 [C610 YOLOv5s 示例](../examples/python/c610_yolov5.py) 为例，先安装原生 CPU 版
+`pyinfinitensor`、OpenCV 和 C610 SDK 配套的 `pydlnne`、`pydlcuda` Python 包。
+按 SDK 的说明配置动态库和 TVM 的搜索路径。请使用同一模型和目标设备对应的可信引擎文件。
+
+```bash
+python examples/python/c610_yolov5.py yolov5s.onnx yolov5s.onnx.engine \
+    image1.jpg image2.jpg --output-dir results
+```
+
+示例在 C610 的 cluster 0 上复用执行上下文和设备缓冲区，每次处理一张图片。
+图片转为 RGB，等比缩放后在右侧和底部补零，归一化到 `[0, 1]`。
+输入 `images` 为 FP32 `[1, 3, 640, 640]`，输出 `output0` 为 FP32 `[1, 25200, 85]`。
+每张图片对应一个原始输出文件，可用 `cmp results/0000-image1.bin reference.bin`
+与同一引擎、相同预处理的原生输出逐字节比较。解码和非极大值抑制由应用处理。
+
 ## 4. 模型兼容范围
 
 InfiniTensor 不用固定模型名单定义支持范围。模型能否运行，需要同时满足：

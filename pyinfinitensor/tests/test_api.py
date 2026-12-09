@@ -1,7 +1,10 @@
-import os, unittest
-from onnx import TensorProto
-from pyinfinitensor import backend
+import unittest
+
 import numpy as np
+from onnx import TensorProto, helper
+
+from pyinfinitensor import backend
+from pyinfinitensor.engine import EngineStub
 
 
 class TestPythonAPI(unittest.TestCase):
@@ -79,6 +82,75 @@ class TestPythonAPI(unittest.TestCase):
 
                 tensor.copyin_numpy(np.zeros_like(expected))
                 self.assertTrue(np.array_equal(actual, expected))
+
+
+class TestEngineStub(unittest.TestCase):
+    @staticmethod
+    def model(shape=(2, 3)):
+        x, weight, y, z = [
+            helper.make_tensor_value_info(name, TensorProto.FLOAT, shape)
+            for name in ("x", "weight", "y", "z")
+        ]
+        graph = helper.make_graph(
+            [
+                helper.make_node("Add", ["x", "weight"], ["y"]),
+                helper.make_node("Neg", ["x"], ["z"]),
+            ],
+            "compiled",
+            [x, weight],
+            [y, z],
+            [helper.make_tensor("weight", TensorProto.FLOAT, [2, 3], [1.0] * 6)],
+        )
+        return helper.make_model(graph)
+
+    def test_run_twice(self):
+        def execute(feeds):
+            self.assertEqual(set(feeds), {"x"})
+            x = feeds["x"]
+            return {"z": -x, "y": np.asfortranarray(x + 1)}
+
+        stub = EngineStub(self.model(), execute)
+        x = np.arange(6, dtype=np.float32).reshape(2, 3)
+        for data in (x, x + 10):
+            stub.inputs["x"].copyin_numpy(data)
+            stub.run()
+            np.testing.assert_array_equal(stub.outputs["y"].copyout_numpy(), data + 1)
+            np.testing.assert_array_equal(stub.outputs["z"].copyout_numpy(), -data)
+
+    def test_reject_bad_output_before_writing(self):
+        data = np.ones((2, 3), dtype=np.float32)
+        results = {"y": data, "z": data}
+        stub = EngineStub(self.model(), lambda feeds: results)
+        stub.inputs["x"].copyin_numpy(data)
+        stub.run()
+        results["y"] = data * 2
+        for invalid in (data.T, data.astype(np.int32), None):
+            results["z"] = invalid
+            with self.assertRaisesRegex(ValueError, "Expected z"):
+                stub.run()
+            np.testing.assert_array_equal(stub.outputs["y"].copyout_numpy(), data)
+        del results["z"]
+        with self.assertRaisesRegex(ValueError, "Expected outputs"):
+            stub.run()
+
+    def test_reject_dynamic_shape(self):
+        with self.assertRaisesRegex(ValueError, "static"):
+            EngineStub(self.model(("batch", 3)), lambda feeds: {})
+
+    def test_reject_unsupported_dtype(self):
+        model = self.model()
+        model.graph.input[0].type.tensor_type.elem_type = TensorProto.STRING
+        with self.assertRaisesRegex(TypeError, "Unsupported"):
+            EngineStub(model, lambda feeds: {})
+
+    def test_propagate_engine_error(self):
+        def fail(feeds):
+            raise RuntimeError("engine execution failed")
+
+        stub = EngineStub(self.model(), fail)
+        stub.inputs["x"].copyin_numpy(np.zeros((2, 3), dtype=np.float32))
+        with self.assertRaisesRegex(RuntimeError, "engine execution failed"):
+            stub.run()
 
 
 if __name__ == "__main__":
