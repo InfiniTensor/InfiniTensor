@@ -106,8 +106,16 @@ python examples/python/c610_yolov5.py yolov5s.onnx yolov5s.onnx.engine \
 示例在 C610 的 cluster 0 上复用执行上下文和设备缓冲区，每次处理一张图片。
 图片转为 RGB，等比缩放后在右侧和底部补零，归一化到 `[0, 1]`。
 输入 `images` 为 FP32 `[1, 3, 640, 640]`，输出 `output0` 为 FP32 `[1, 25200, 85]`。
-每张图片对应一个原始输出文件，可用 `cmp results/0000-image1.bin reference.bin`
-与同一引擎、相同预处理的原生输出逐字节比较。解码和非极大值抑制由应用处理。
+每张图片对应一个原始输出文件，解码和非极大值抑制由应用处理。
+
+不同版本的图像解码库可能产生不同的输入像素。逐字节对照时，请让两条路径使用同一份预处理结果。
+示例可直接读取连续存储、无文件头的 FP32 NCHW `.bin` 输入，跳过图片解码和缩放。
+
+```bash
+python examples/python/c610_yolov5.py yolov5s.onnx yolov5s.onnx.engine \
+    input.bin --output-dir results
+cmp results/0000-input.bin reference.bin
+```
 
 ## 4. 模型兼容范围
 

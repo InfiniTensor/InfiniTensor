@@ -64,7 +64,13 @@ class C610Engine:
         }
 
 
-def preprocess(path):
+def load_input(path):
+    if path.suffix.lower() == ".bin":
+        shape = (1, 3, 640, 640)
+        if path.stat().st_size != prod(shape) * np.dtype(np.float32).itemsize:
+            raise ValueError(f"Expected a raw FP32 tensor of shape {shape}: {path}")
+        return np.fromfile(path, dtype=np.float32).reshape(shape)
+
     import cv2
 
     image = cv2.imread(str(path), cv2.IMREAD_COLOR)
@@ -83,7 +89,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path)
     parser.add_argument("engine", type=Path)
-    parser.add_argument("images", type=Path, nargs="+")
+    parser.add_argument(
+        "inputs", type=Path, nargs="+", help="Images or FP32 NCHW .bin files"
+    )
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
@@ -97,9 +105,14 @@ def main():
         or stub.inputs["images"].dtype() != onnx.TensorProto.FLOAT
     ):
         raise ValueError("Expected FP32 input of shape [1, 3, 640, 640]")
+    if (
+        stub.outputs["output0"].shape() != [1, 25200, 85]
+        or stub.outputs["output0"].dtype() != onnx.TensorProto.FLOAT
+    ):
+        raise ValueError("Expected FP32 output of shape [1, 25200, 85]")
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    for i, path in enumerate(args.images):
-        stub.inputs["images"].copyin_numpy(preprocess(path))
+    for i, path in enumerate(args.inputs):
+        stub.inputs["images"].copyin_numpy(load_input(path))
         stub.run()
         raw = stub.outputs["output0"].copyout_numpy()
         if not np.isfinite(raw).all():
