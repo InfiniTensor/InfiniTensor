@@ -428,9 +428,10 @@ void init_graph_builder(py::module &m) {
         .def("copyout_int8", &TensorObj::copyout<int8_t>, policy::move)
         .def("copyout_uint8", &TensorObj::copyout<uint8_t>, policy::move)
         .def("copyout_float16", &TensorObj::copyout<uint16_t>, policy::move)
-        // Copy data from a Numpy array
         .def("copyin_numpy",
              [](TensorObj &self, py::buffer buf) {
+                 // copyin reads consecutive bytes. Pack strided views in
+                 // logical element order while preserving their dtype.
                  auto data = py::array::ensure(buf, py::array::c_style);
                  if (!data)
                      throw py::type_error("Expected a NumPy-compatible buffer");

@@ -28,6 +28,8 @@ class C610Engine:
         if not self.context.handle:
             raise RuntimeError("Cannot create C610 execution context")
 
+        # EngineStub addresses tensors by ONNX name. DLNNE's execute() takes
+        # the same allocations in engine binding order, including the outputs.
         self.buffers = {}
         self.bindings = []
         for index in range(self.engine.num_bindings):
@@ -47,6 +49,7 @@ class C610Engine:
             self.bindings.append(memory.as_buffer(size))
 
     def __call__(self, feeds):
+        """Upload one batch, run the engine, and return its outputs in host memory."""
         self.cuda.set_device(self.device)
         inputs = {name for name, (_, _, is_input) in self.buffers.items() if is_input}
         if feeds.keys() != inputs:
@@ -66,6 +69,7 @@ class C610Engine:
 
 
 def load_input(path):
+    """Read one FP32 NCHW tensor or prepare one from an image."""
     if path.suffix.lower() == ".bin":
         shape = (1, 3, 640, 640)
         if path.stat().st_size != prod(shape) * np.dtype(np.float32).itemsize:
@@ -81,6 +85,7 @@ def load_input(path):
     scale = np.float32(max(height, width)) / np.float32(640)
     size = tuple(max(1, min(640, int(np.float32(d) / scale))) for d in (width, height))
     rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+    # The C610 reference preprocessor places the resized image at the top left.
     padded = np.zeros((640, 640, 3), dtype=np.float32)
     padded[: size[1], : size[0]] = cv2.resize(rgb, size)
     return np.ascontiguousarray(padded.transpose(2, 0, 1)[None] / 255)
@@ -97,6 +102,7 @@ def main():
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
 
+    # An early output can share a name with an input we have yet to read.
     outputs = [
         args.output_dir / f"{i:04d}-{path.stem}.bin"
         for i, path in enumerate(args.inputs)
@@ -105,6 +111,8 @@ def main():
         if os.path.lexists(output):
             parser.error(f"Output path already exists: {output}")
 
+    # The ONNX file describes the host tensors. DLNNE loads the executable
+    # graph and its weights from the matching .engine file.
     model = onnx.load(args.model, load_external_data=False)
     stub = EngineStub(model, C610Engine(args.engine, args.device))
     if set(stub.inputs) != {"images"} or set(stub.outputs) != {"output0"}:

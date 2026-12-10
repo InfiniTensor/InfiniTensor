@@ -107,7 +107,16 @@ python examples/python/c610_yolov5.py yolov5s.onnx yolov5s.onnx.engine \
 示例在 C610 的 cluster 0 上复用执行上下文和设备缓冲区，每次处理一张图片。
 图片转为 RGB，等比缩放后在右侧和底部补零，归一化到 `[0, 1]`。
 输入 `images` 为 FP32 `[1, 3, 640, 640]`，输出 `output0` 为 FP32 `[1, 25200, 85]`。
-每张图片对应一个原始输出文件，解码和非极大值抑制由应用处理。
+上面的命令会生成 `results/0000-image1.bin` 和 `results/0001-image2.bin`。
+每个文件保存一张图的 25,200 行原始预测，每行包含 4 个框参数、1 个目标置信度和 80 个类别分数。可以用 NumPy 读回第一张图的结果，再按应用需要解码和做非极大值抑制。
+
+```python
+import numpy as np
+
+predictions = np.fromfile("results/0000-image1.bin", dtype=np.float32)
+predictions = predictions.reshape(1, 25200, 85)
+```
+
 示例会在加载模型前检查本批次的所有输出路径。如果目标文件已存在，命令会报告冲突路径并退出。再次运行同一批输入时可以指定新的输出目录。
 
 不同版本的图像解码库可能产生不同的输入像素。逐字节对照时，请让两条路径使用同一份预处理结果。

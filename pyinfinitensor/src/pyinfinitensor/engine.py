@@ -7,16 +7,18 @@ from pyinfinitensor import backend
 
 
 class EngineStub:
-    """Expose the inputs, outputs and run() interface of a precompiled model.
+    """Allocate InfiniTensor host tensors for a precompiled model.
 
-    Only the ONNX I/O signature is imported. The caller supplies a synchronous
-    executor that accepts a dictionary of NumPy inputs and returns a dictionary
-    of NumPy outputs. The executor owns the engine, device buffers and stream.
+    The ONNX model supplies the input and output names, shapes and dtypes.
+    Each run calls execute(feeds) once for the whole model. The callable
+    owns the device-side execution and must return NumPy arrays keyed by
+    ONNX output name when the results are ready to read.
     """
 
     def __init__(self, model, execute):
         self._execute = execute
         self._handler = backend.GraphHandler(backend.cpu_runtime())
+        # ONNX can list weights as graph inputs. The engine already contains them.
         weights = {initializer.name for initializer in model.graph.initializer}
         weights.update(item.values.name for item in model.graph.sparse_initializer)
         self.inputs = self._tensors(
@@ -57,6 +59,7 @@ class EngineStub:
         return tensors
 
     def run(self):
+        # The executor receives host copies and may reuse its own device buffers.
         feeds = {name: tensor.copyout_numpy() for name, tensor in self.inputs.items()}
         results = self._execute(feeds)
         if not isinstance(results, dict):
