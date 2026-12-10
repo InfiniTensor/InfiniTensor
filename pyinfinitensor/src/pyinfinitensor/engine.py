@@ -80,4 +80,4 @@ class EngineStub:
                     f"Expected {name} to have shape {shape} and dtype {dtype}"
                 )
         for name, tensor in self.outputs.items():
-            tensor.copyin_numpy(np.ascontiguousarray(results[name]))
+            tensor.copyin_numpy(results[name])

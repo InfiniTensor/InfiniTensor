@@ -1,6 +1,7 @@
 """Run a precompiled C610 YOLOv5s engine through InfiniTensor's tensor API."""
 
 import argparse
+import os
 from math import prod
 from pathlib import Path
 
@@ -96,6 +97,14 @@ def main():
     parser.add_argument("--output-dir", type=Path, required=True)
     args = parser.parse_args()
 
+    outputs = [
+        args.output_dir / f"{i:04d}-{path.stem}.bin"
+        for i, path in enumerate(args.inputs)
+    ]
+    for output in outputs:
+        if os.path.lexists(output):
+            parser.error(f"Output path already exists: {output}")
+
     model = onnx.load(args.model, load_external_data=False)
     stub = EngineStub(model, C610Engine(args.engine, args.device))
     if set(stub.inputs) != {"images"} or set(stub.outputs) != {"output0"}:
@@ -111,14 +120,14 @@ def main():
     ):
         raise ValueError("Expected FP32 output of shape [1, 25200, 85]")
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    for i, path in enumerate(args.inputs):
+    for path, output in zip(args.inputs, outputs):
         stub.inputs["images"].copyin_numpy(load_input(path))
         stub.run()
         raw = stub.outputs["output0"].copyout_numpy()
         if not np.isfinite(raw).all():
             raise RuntimeError(f"Non-finite predictions for {path}")
-        output = args.output_dir / f"{i:04d}-{path.stem}.bin"
-        raw.tofile(output)
+        with output.open("xb") as file:
+            raw.tofile(file)
         print(f"{path} -> {output} {raw.shape} {raw.dtype}")
 
 

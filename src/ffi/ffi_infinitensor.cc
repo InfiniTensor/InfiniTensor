@@ -431,16 +431,27 @@ void init_graph_builder(py::module &m) {
         // Copy data from a Numpy array
         .def("copyin_numpy",
              [](TensorObj &self, py::buffer buf) {
-                 py::buffer_info buf_info = buf.request();
-                 void *data_np = buf_info.ptr;
-                 size_t itemsize = buf_info.itemsize;
-                 size_t size = buf_info.size;
-                 IT_ASSERT(itemsize == self.getDType().getSize());
-                 IT_ASSERT(size == self.size());
-                 for (size_t i = 0; i < self.getRank(); i++) {
-                     IT_ASSERT(self.getDims()[i] == buf_info.shape[i]);
+                 auto data = py::array::ensure(buf, py::array::c_style);
+                 if (!data)
+                     throw py::type_error("Expected a NumPy-compatible buffer");
+                 const auto &shape = self.getDims();
+                 if (data.ndim() != static_cast<py::ssize_t>(shape.size()) ||
+                     !std::equal(shape.begin(), shape.end(), data.shape()))
+                     throw py::value_error("Input shape does not match tensor");
+
+                 const auto type = self.getDType();
+                 const auto dtype = data.dtype();
+                 // BF16 tensors also accept their native 16-bit storage.
+                 const bool bf16Storage =
+                     type == DataType::BFloat16 &&
+                     (dtype.equal(py::dtype("uint16")) ||
+                      (dtype.attr("name").cast<std::string>() == "bfloat16" &&
+                       dtype.attr("isnative").cast<bool>()));
+                 if (!bf16Storage && !dtype.equal(py::dtype(getFormat(type)))) {
+                     throw py::type_error("Input dtype does not match tensor " +
+                                          type.toString());
                  }
-                 self.copyin(data_np, self.getBytes());
+                 self.copyin(data.data(), self.getBytes());
              })
         // Return a Numpy array which copies the values of this tensor
         .def("copyout_numpy",
