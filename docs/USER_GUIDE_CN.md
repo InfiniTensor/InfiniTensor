@@ -87,6 +87,47 @@ runtime = backend.runtime("device_name", index=0)
 
 输入的 shape 和 dtype 必须与模型声明一致。实际应用应使用预处理后的数据，不要照搬示例中的随机输入。
 
+### 3.1 运行已编译的整图引擎
+
+已有整图引擎时，可以用 `pyinfinitensor.engine.EngineStub` 读取配套 ONNX 模型的输入输出声明。
+它只分配主机端的 InfiniTensor 张量，跳过模型内部的节点导入和算子调度。
+调用 `stub.run()` 时，执行函数接收按名称索引的 NumPy 输入，完成设备计算和同步后返回同样按名称索引的 NumPy 输出。
+使用 `stub.inputs[name].copyin_numpy(array)` 写入时，数组的形状和数据类型须与声明一致。转置和切片得到的数组按逻辑顺序复制。
+输出名称、形状和数据类型必须与模型一致。执行错误会直接传给调用者。
+
+以 [C610 YOLOv5s 示例](../examples/python/c610_yolov5.py) 为例，先安装原生 CPU 版
+`pyinfinitensor`、OpenCV 和 C610 SDK 配套的 `pydlnne`、`pydlcuda` Python 包。
+按 SDK 的说明配置动态库和 TVM 的搜索路径。请使用同一模型和目标设备对应的可信引擎文件。
+
+```bash
+python examples/python/c610_yolov5.py yolov5s.onnx yolov5s.onnx.engine \
+    image1.jpg image2.jpg --output-dir results
+```
+
+示例在 C610 的 cluster 0 上复用执行上下文和设备缓冲区，每次处理一张图片。
+图片转为 RGB，等比缩放后在右侧和底部补零，归一化到 `[0, 1]`。
+输入 `images` 为 FP32 `[1, 3, 640, 640]`，输出 `output0` 为 FP32 `[1, 25200, 85]`。
+上面的命令会生成 `results/0000-image1.bin` 和 `results/0001-image2.bin`。
+每个文件保存一张图的 25,200 行原始预测，每行包含 4 个框参数、1 个目标置信度和 80 个类别分数。可以用 NumPy 读回第一张图的结果，再按应用需要解码和做非极大值抑制。
+
+```python
+import numpy as np
+
+predictions = np.fromfile("results/0000-image1.bin", dtype=np.float32)
+predictions = predictions.reshape(1, 25200, 85)
+```
+
+示例会在加载模型前检查本批次的所有输出路径。如果目标文件已存在，命令会报告冲突路径并退出。再次运行同一批输入时可以指定新的输出目录。
+
+不同版本的图像解码库可能产生不同的输入像素。逐字节对照时，请让两条路径使用同一份预处理结果。
+示例可直接读取连续存储、无文件头的 FP32 NCHW `.bin` 输入，跳过图片解码和缩放。
+
+```bash
+python examples/python/c610_yolov5.py yolov5s.onnx yolov5s.onnx.engine \
+    input.bin --output-dir results
+cmp results/0000-input.bin reference.bin
+```
+
 ## 4. 模型兼容范围
 
 InfiniTensor 不用固定模型名单定义支持范围。模型能否运行，需要同时满足：

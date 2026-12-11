@@ -428,19 +428,40 @@ void init_graph_builder(py::module &m) {
         .def("copyout_int8", &TensorObj::copyout<int8_t>, policy::move)
         .def("copyout_uint8", &TensorObj::copyout<uint8_t>, policy::move)
         .def("copyout_float16", &TensorObj::copyout<uint16_t>, policy::move)
-        // Copy data from a Numpy array
         .def("copyin_numpy",
              [](TensorObj &self, py::buffer buf) {
-                 py::buffer_info buf_info = buf.request();
-                 void *data_np = buf_info.ptr;
-                 size_t itemsize = buf_info.itemsize;
-                 size_t size = buf_info.size;
-                 IT_ASSERT(itemsize == self.getDType().getSize());
-                 IT_ASSERT(size == self.size());
-                 for (size_t i = 0; i < self.getRank(); i++) {
-                     IT_ASSERT(self.getDims()[i] == buf_info.shape[i]);
+                 // Validate shape and dtype on a zero-copy view before packing
+                 // strided arrays into contiguous memory.
+                 auto view = py::array::ensure(buf);
+                 if (!view)
+                     throw py::type_error("Expected a NumPy-compatible buffer");
+                 const auto &shape = self.getDims();
+                 if (view.ndim() != static_cast<py::ssize_t>(shape.size()) ||
+                     !std::equal(shape.begin(), shape.end(), view.shape()))
+                     throw py::value_error("Input shape does not match tensor");
+
+                 const auto type = self.getDType();
+                 const auto dtype = view.dtype();
+                 // Use NumPy attributes for sizes to support NumPy 2 with
+                 // pybind11 versions that use the NumPy 1 dtype layout.
+                 // BF16 tensors also accept their native 16-bit storage.
+                 const bool bf16Storage =
+                     type == DataType::BFloat16 &&
+                     (dtype.equal(py::dtype("uint16")) ||
+                      (dtype.attr("name").cast<std::string>() == "bfloat16" &&
+                       dtype.attr("isnative").cast<bool>() &&
+                       dtype.attr("itemsize").cast<py::ssize_t>() == 2));
+                 if (!bf16Storage && !dtype.equal(py::dtype(getFormat(type)))) {
+                     throw py::type_error("Input dtype does not match tensor " +
+                                          type.toString());
                  }
-                 self.copyin(data_np, self.getBytes());
+                 auto data = py::array::ensure(view, py::array::c_style);
+                 if (!data ||
+                     data.attr("nbytes").cast<size_t>() != self.getBytes()) {
+                     throw py::value_error(
+                         "Input byte size does not match tensor");
+                 }
+                 self.copyin(data.data(), self.getBytes());
              })
         // Return a Numpy array which copies the values of this tensor
         .def("copyout_numpy",
