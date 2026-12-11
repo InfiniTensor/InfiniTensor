@@ -228,6 +228,37 @@ class TestC610Example(unittest.TestCase):
                     {p.name: p.read_bytes() for p in directory.iterdir()}, files
                 )
 
+    def test_reject_wrong_model_before_engine_init(self):
+        script = Path(__file__).resolve().parents[2] / "examples/python/c610_yolov5.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            model_path = directory / "wrong.onnx"
+            engine_path = directory / "model.engine"
+            input_path = directory / "input.bin"
+            out_dir = directory / "out"
+            model_path.write_bytes(TestEngineStub.model().SerializeToString())
+            engine_path.write_bytes(b"placeholder")
+            input_path.write_bytes(b"placeholder")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(script),
+                    str(model_path),
+                    str(engine_path),
+                    str(input_path),
+                    "--output-dir",
+                    str(out_dir),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(
+                "Expected a YOLOv5s model with images and output0 bindings",
+                result.stderr,
+            )
+            self.assertFalse(out_dir.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,10 +21,10 @@ class EngineStub:
         # ONNX can list weights as graph inputs. The engine already contains them.
         weights = {initializer.name for initializer in model.graph.initializer}
         weights.update(item.values.name for item in model.graph.sparse_initializer)
-        self.inputs = self._tensors(
+        self.inputs, _ = self._tensors(
             value for value in model.graph.input if value.name not in weights
         )
-        self.outputs = self._tensors(model.graph.output)
+        self.outputs, self._output_dtypes = self._tensors(model.graph.output)
         for tensor in self.inputs.values():
             tensor.set_input()
         for tensor in self.outputs.values():
@@ -33,12 +33,21 @@ class EngineStub:
 
     def _tensors(self, values):
         tensors = {}
+        dtypes = {}
         for value in values:
             if not value.name or value.name in tensors:
                 raise ValueError(f"Invalid or duplicate binding name: {value.name!r}")
+            if not value.type.HasField("tensor_type"):
+                raise TypeError(f"Unsupported non-tensor binding for {value.name}")
             spec = value.type.tensor_type
-            shape = [dim.dim_value for dim in spec.shape.dim]
-            if not shape or any(dim <= 0 for dim in shape):
+            if not spec.HasField("shape"):
+                raise ValueError(f"{value.name} requires a static, positive shape")
+            shape = []
+            for dim in spec.shape.dim:
+                if dim.HasField("dim_param") or dim.dim_value <= 0:
+                    raise ValueError(f"{value.name} requires a static, positive shape")
+                shape.append(dim.dim_value)
+            if not shape:
                 raise ValueError(f"{value.name} requires a static, positive shape")
             if spec.elem_type not in (
                 TensorProto.FLOAT,
@@ -56,7 +65,10 @@ class EngineStub:
             ):
                 raise TypeError(f"Unsupported engine tensor type for {value.name}")
             tensors[value.name] = self._handler.tensor(shape, spec.elem_type)
-        return tensors
+            dtypes[value.name] = np.dtype(
+                helper.tensor_dtype_to_np_dtype(spec.elem_type)
+            )
+        return tensors, dtypes
 
     def run(self):
         # The executor receives host copies and may reuse its own device buffers.
@@ -73,7 +85,7 @@ class EngineStub:
         for name, tensor in self.outputs.items():
             value = results[name]
             shape = tuple(tensor.shape())
-            dtype = helper.tensor_dtype_to_np_dtype(tensor.dtype())
+            dtype = self._output_dtypes[name]
             if (
                 not isinstance(value, np.ndarray)
                 or value.shape != shape
