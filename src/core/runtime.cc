@@ -63,6 +63,31 @@ void CpuRuntimeObj::run(const Graph &graph, bool tune, bool profiling) const {
         printProfilingData(totalTime, opTime, opCnt);
 }
 
+namespace {
+// Search can query an unallocated graph. Time only the missing node on
+// private storage so in-place providers cannot change the caller's tensors.
+Graph profilingGraph(const Runtime &runtime, const Operator &op) {
+    auto probe = make_ref<GraphObj>(runtime);
+    const auto clone = [&](const TensorVec &tensors) {
+        TensorVec result;
+        for (const auto &t : tensors) {
+            auto tmp = probe->addTensor(t->clone());
+            tmp->dataMalloc();
+            if (t->hasData() && t->getDataBlob()->getBytes() >= t->getBytes())
+                tmp->copyData(t);
+            else
+                tmp->setData([](void *data, size_t n, DataType dtype) {
+                    std::memset(data, 0, n * dtype.getSize());
+                });
+            result.push_back(tmp);
+        }
+        return result;
+    };
+    probe->cloneOperator(op, clone(op->getInputs()), clone(op->getOutputs()));
+    return probe;
+}
+} // namespace
+
 double RuntimeObj::getPerfTime(const Graph &graph, bool profiling) const {
     IT_ASSERT(graph != nullptr, "Cannot profile a null graph");
     const auto &kernelRegistry = KernelRegistry::getInstance();
@@ -74,13 +99,18 @@ double RuntimeObj::getPerfTime(const Graph &graph, bool profiling) const {
 
     for (auto &op : graph->getOperators()) {
         auto kernelAttrs = KernelAttrs{provider, op->getOpType().underlying()};
-        Kernel *kernel = kernelRegistry.getKernel(kernelAttrs);
         auto perfKey = PerfEngine::Key{kernelAttrs, op->getOpPerfKey()};
         auto perfData = perfEngine.getPerfData(perfKey);
 
+        if (!perfData && isInfini()) {
+            run(profilingGraph(graph->getRuntime(), op), true);
+            perfData = perfEngine.getPerfData(perfKey);
+            IT_ASSERT(perfData, "Prepared execution did not record node time");
+        }
         PerfRecord record;
         // Tune the kernel if there is no record
         if (!perfData) {
+            Kernel *kernel = kernelRegistry.getKernel(kernelAttrs);
             // TODO: should tenosrs automatically allocate when access data?
             // allocate memory for empty tensors and release it after profiling
             TensorVec allocatedTensors;

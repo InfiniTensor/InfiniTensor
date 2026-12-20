@@ -5,6 +5,7 @@
 #include "operators/unary.h"
 #include "test.h"
 #include "test_infini_aten.h"
+#include <algorithm>
 #include <cstring>
 #include <thread>
 
@@ -16,6 +17,7 @@ std::vector<std::weak_ptr<void>> descriptors;
 int makes = 0, calls = 0;
 bool unsafe = false, failCapture = false, failAfterSubmit = false;
 bool requireCreatingThread = false;
+bool swapInputHalves = false;
 void copy(const Handle &handle, void *dst, const void *src, size_t bytes,
           ::infini::rt::Device::Type device) {
     if (device == ::infini::rt::Device::Type::kCpu)
@@ -43,8 +45,7 @@ template <> class Operator<::infini::scratch_test::Key> : public OperatorBase {
     }
     size_t workspace_size_in_bytes() const override { return 64; }
     bool capture_safe() const override { return !scratch_test::unsafe; }
-    void operator()(const Handle &handle, const Tensor input,
-                    Tensor out) const {
+    void operator()(const Handle &handle, Tensor input, Tensor out) const {
         IT_ASSERT(!scratch_test::requireCreatingThread ||
                       creator == std::this_thread::get_id(),
                   "Provider used by a different worker thread");
@@ -56,6 +57,12 @@ template <> class Operator<::infini::scratch_test::Key> : public OperatorBase {
                            input.device().type());
         scratch_test::copy(handle, out.data(), handle.workspace(), 64,
                            input.device().type());
+        if (scratch_test::swapInputHalves) {
+            auto *x = static_cast<float *>(input.data());
+            auto *saved = static_cast<float *>(handle.workspace());
+            scratch_test::copy(handle, x, saved + 8, 32, input.device().type());
+            scratch_test::copy(handle, x + 8, saved, 32, input.device().type());
+        }
         IT_ASSERT(!scratch_test::failAfterSubmit,
                   "Injected error after submission");
     }
@@ -114,14 +121,15 @@ void resetProbes() {
     scratch_test::unsafe = scratch_test::failCapture =
         scratch_test::failAfterSubmit = false;
     scratch_test::requireCreatingThread = false;
+    scratch_test::swapInputHalves = false;
 }
-Graph probe(const Ref<InfiniRuntimeObj> &rt, int count) {
+Graph probe(const Ref<InfiniRuntimeObj> &rt, int count, Shape shape = {16}) {
     auto g = make_ref<GraphObj>(rt);
-    auto x = g->addTensor({16}, DataType::Float32);
+    auto x = g->addTensor(shape, DataType::Float32);
     x->setInput();
     auto y = x;
     for (int i = 0; i < count; ++i) {
-        auto out = g->addTensor({16}, DataType::Float32);
+        auto out = g->addTensor(shape, DataType::Float32);
         g->addOp<InfiniOpObj>("PreparedScratchProbe", Bindings{{"input", {y}}},
                               Bindings{{"out", {out}}});
         y = out;
@@ -136,6 +144,41 @@ void expectReleased() {
         EXPECT_TRUE(p.expired());
     for (const auto &p : scratch_test::descriptors)
         EXPECT_TRUE(p.expired());
+}
+TEST(PreparedResourcesTest, ColdTimingPreservesLiveInputsAndReusesRecords) {
+    resetProbes();
+    scratch_test::swapInputHalves = true;
+    auto rt = runtime();
+    auto g = probe(rt, 1, {2, 8});
+    auto x = g->getInputs()[0];
+    auto y = g->getOutputs()[0];
+    vector<float> values(16, 1.f);
+    values[0] = -2.f;
+    x->copyin(values);
+    rt->run(g);
+    auto updated = x->copyout<float>();
+    const auto ms = rt->getPerfTime(g);
+    EXPECT_GE(ms, 0.);
+    EXPECT_EQ(ms, rt->getPerfTime(g));
+    EXPECT_EQ(scratch_test::calls, 2);
+    EXPECT_EQ(x->copyout<float>(), updated);
+    EXPECT_EQ(y->copyout<float>(), values);
+    resetProbes();
+}
+TEST(PreparedResourcesTest, TuneRecordsTimeAndExecutesEachNodeOnce) {
+    resetProbes();
+    auto rt = runtime();
+    auto g = probe(rt, 2);
+    for (float value : {1.f, 2.f}) {
+        const vector<float> input(16, value);
+        g->getInputs()[0]->copyin(input);
+        scratch_test::calls = 0;
+        rt->run(g, true);
+        EXPECT_EQ(g->getOutputs()[0]->copyout<float>(), input);
+        EXPECT_GE(rt->getPerfTime(g), 0.);
+        EXPECT_EQ(scratch_test::calls, 2);
+    }
+    EXPECT_EQ(scratch_test::makes, 2);
 }
 TEST(PreparedResourcesTest, OrdinaryPlanIsRebuiltWhenWorkerChanges) {
     resetProbes();
@@ -296,6 +339,28 @@ TEST(PreparedResourcesTest, FailedSubmissionAllowsImmediateGraphDestruction) {
     expectReleased();
 }
 #if INFINITENSOR_INFINIRT_HAS_GRAPH_API
+TEST(PreparedResourcesTest, CaptureAndReplayApplyInPlaceUpdateOnce) {
+    resetProbes();
+    scratch_test::swapInputHalves = true;
+    auto rt = runtime();
+    auto g = probe(rt, 1);
+    auto x = g->getInputs()[0];
+    auto y = g->getOutputs()[0];
+    for (int i = 0; i < 3; ++i) {
+        vector<float> values(16, i + 1.f);
+        values[0] = -i - 1.f;
+        x->copyin(values);
+        if (i == 0)
+            rt->run(g);
+        else
+            rt->runWithGraph(g);
+        EXPECT_EQ(y->copyout<float>(), values);
+        std::rotate(values.begin(), values.begin() + 8, values.end());
+        EXPECT_EQ(x->copyout<float>(), values);
+    }
+    EXPECT_EQ(rt->getGraphCaptureCount(), 1u);
+    resetProbes();
+}
 TEST(PreparedResourcesTest,
      WorkerCaptureAfterMainThreadWarmupRetainsResources) {
     resetProbes();
