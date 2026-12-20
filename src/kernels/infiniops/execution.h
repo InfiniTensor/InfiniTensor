@@ -40,6 +40,7 @@ struct Plan {
     std::shared_ptr<void> temporaryStorage;
     std::shared_ptr<Workspace> workspace;
     std::vector<Step> steps;
+    std::vector<size_t> nodeOffsets;
     void run(const Handle &handle) const;
 };
 
@@ -165,7 +166,11 @@ class Builder {
     }
     // Helpers live through one IR node, including all its lowered steps.
     // Nodes and their kernels execute in order on the same runtime stream.
-    void beginNode() { temporaryCursor = 0; }
+    void beginNode() {
+        temporaryCursor = 0;
+        if (!planning)
+            plan.nodeOffsets.push_back(plan.steps.size());
+    }
     size_t temporaryPeak() const {
         // Round the final helper as well: capacity then equals the sum of
         // aligned sizes, independent of C++ argument evaluation order.
@@ -174,6 +179,8 @@ class Builder {
         return (peak + 255) / 256 * 256;
     }
     void finalize() {
+        if (!planning)
+            plan.nodeOffsets.push_back(plan.steps.size());
         if (!planning && plan.workspace->bytes)
             plan.workspace->data = allocate(plan.workspace->bytes);
     }

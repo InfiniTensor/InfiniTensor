@@ -2,6 +2,7 @@
 
 #include "core/blob.h"
 #include "core/graph.h"
+#include "core/perf_engine.h"
 
 #include "../kernels/infiniops/lowering.h"
 
@@ -472,17 +473,8 @@ void InfiniRuntimeObj::runWithGraph(const Graph &graph) {
         destroyGraphEntry(*entry);
         IT_ASSERT(false, "Graph changed while capture was in progress");
     }
-    try {
-        checkInfiniRt(
-            ::infini::rt::runtime::GraphLaunch(entry->instance, stream),
-            "InfiniRT GraphLaunch");
-        syncImpl();
-    } catch (...) {
-        auto originalError = std::current_exception();
-        destroyGraphEntry(*entry);
-        recoverExecutionStreamAfterFailure();
-        std::rethrow_exception(originalError);
-    }
+    // The synchronized warmup in captureGraph already executed this request.
+    // Launch only on cache hits, or in-place updates would be applied twice.
     ++graphCaptureCount;
     graphCache.emplace_front(std::move(entry));
     markActiveGraph(graphCache.begin(), generation);
@@ -529,12 +521,37 @@ void InfiniRuntimeObj::run(const Graph &graph, bool tune,
     IT_ASSERT(!profiling, "Infini runtime profiling is not implemented yet");
     graph->validateMemory();
 
-    IT_ASSERT(!tune, "InfiniTensor kernel tuning is unavailable for prepared "
-                     "InfiniOps execution; configure InfiniOps tuning instead");
     ::infini::ops::Handle handle;
     handle.set_stream(getStream());
     try {
-        prepare(graph)->plan.run(handle);
+        const auto prepared = prepare(graph);
+        const auto &plan = prepared->plan;
+        if (!tune) {
+            plan.run(handle);
+        } else {
+            // InfiniOps selects the implementation. Keep timing records at
+            // the IR node boundary, including all of its lowered steps.
+            auto &perf = PerfEngine::getInstance();
+            const auto &ops = graph->getOperators();
+            for (size_t i = 0; i < ops.size(); ++i) {
+                const auto &op = ops[i];
+                const KernelAttrs attrs{provider, op->getOpType().underlying()};
+                const PerfEngine::Key key{attrs, op->getOpPerfKey()};
+                const auto runNode = [&] {
+                    for (auto j = plan.nodeOffsets[i];
+                         j < plan.nodeOffsets[i + 1]; ++j)
+                        plan.steps[j].run(handle);
+                };
+                if (perf.getPerfData(key)) {
+                    runNode();
+                } else {
+                    // Repeated measurements would mutate in-place inputs.
+                    const auto ms = timeit(
+                        runNode, [&] { syncImpl(); }, 0, 1);
+                    perf.setPerfData(key, make_ref<PerfRecordObj>(ms));
+                }
+            }
+        }
         syncImpl();
     } catch (...) {
         // A later host step may throw after earlier GPU work was submitted.

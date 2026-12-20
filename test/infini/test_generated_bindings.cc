@@ -30,6 +30,10 @@ TEST(GeneratedInfiniOpsTest, GenericNodeClonePreservesBindings) {
     auto op = graph->addOp<InfiniOpObj>(
         "Add", Bindings{{"input", {x}}, {"other", {w}}},
         Bindings{{"out", {y}}});
+    EXPECT_GE(rt->getPerfTime(graph), 0.);
+    EXPECT_FALSE(x->hasData());
+    EXPECT_FALSE(w->hasData());
+    EXPECT_FALSE(y->hasData());
     graph->dataMalloc();
     x->copyin(vector<float>(8, 2));
     w->copyin(vector<float>(4, 1));

@@ -1,6 +1,7 @@
 #pragma once
 #include "core/graph.h"
 #include "core/kernel.h"
+#include <mutex>
 #include <nlohmann/json_fwd.hpp>
 namespace infini {
 using json = nlohmann::json;
@@ -16,6 +17,7 @@ class PerfEngine {
     PerfEngine &operator=(PerfEngine const &) = delete;
 
   private:
+    std::mutex mutex;
     map<Key, PerfRecord> data;
 
   public:
@@ -30,19 +32,24 @@ class PerfEngine {
      * @return PerfRecord nullptr if no record is fnoud.
      */
     PerfRecord getPerfData(const Key &key) {
+        std::lock_guard<std::mutex> lock(mutex);
         auto it = data.find(key);
-        if (it != data.end()) // find previous evaluating results
-            return data.at(key);
-        else
-            return nullptr;
+        return it == data.end() ? nullptr : it->second;
     }
 
     void setPerfData(const Key &key, PerfRecord record) {
-        IT_ASSERT(data.find(key) == data.end(), "Perf data already exist");
+        // Independent runtimes may finish measuring the same key concurrently.
+        std::lock_guard<std::mutex> lock(mutex);
         data.emplace(key, record);
     }
-    map<Key, PerfRecord> get_data() { return data; }
-    void set_data(map<Key, PerfRecord> data) { this->data = data; }
+    map<Key, PerfRecord> get_data() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return data;
+    }
+    void set_data(map<Key, PerfRecord> data) {
+        std::lock_guard<std::mutex> lock(mutex);
+        this->data = std::move(data);
+    }
     void savePerfEngineData(std::string file_path);
     void loadPerfEngineData(std::string file_path);
 };
