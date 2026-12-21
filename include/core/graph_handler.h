@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include <map>
 
 #include "core/graph.h"
 #include "core/operator.h"
@@ -16,6 +17,11 @@ class GraphHandlerObj {
         : g(make_ref<GraphObj>(std::move(runtime))) {}
 
     Tensor tensor(Shape dims, int dtype);
+
+    Operator infiniOp(const std::string &name,
+                      const std::map<std::string, TensorVec> &inputs,
+                      const std::map<std::string, TensorVec> &outputs,
+                      const std::string &attributes);
 
     //------ operators
 
@@ -129,6 +135,12 @@ class GraphHandlerObj {
     inline void shape_infer() { g->shape_infer(); }
 
     void change_shape(const vector<int> &shape, int tensorId);
+    void update_reshape(const vector<int> &dims, int outputTensorId);
+    void update_expand(const vector<int> &dims, int outputTensorId);
+    void update_slice(const vector<int> &starts, const vector<int> &ends,
+                      const optional<vector<int>> &axes,
+                      const optional<vector<int>> &steps, int outputTensorId);
+    string check_capabilities() const;
     //------ runtime
 
     inline void data_malloc(bool useNaiveAllocator = false,
