@@ -106,15 +106,49 @@ def discover(header):
     return operations, unsupported
 
 
+def tensor_roles(header, content):
+    # Factory Call erases mutability (all arguments are const references).
+    # The SDK's public operator() declarations retain it. Match by signature,
+    # leaving unrecognized signatures available only to explicit IR lowering.
+    roles = {}
+    for path in re.findall(r'#include "([a-zA-Z0-9_/]+\.h)"', content):
+        if not path.startswith("base/"):
+            continue
+        source = (Path(header).parent.parent / path).read_text(encoding="utf-8")
+        owner = re.search(r"\bpublic\s+Operator<([\w:]+)>", source)
+        if not owner:
+            continue
+        for args in re.findall(r"\bvoid\s+operator\(\)\s*\(([^()]*)\)\s*const", source):
+            params = [p.split("=")[0].strip() for p in split_parameters(args)]
+            fields = [re.fullmatch(r"(.+?)\s+(\w+)", p, re.S) for p in params]
+            if not all(fields):
+                continue
+            signature = tuple((m[2], normalize_type(m[1])) for m in fields)
+            # The SDK uses out (y for Gemm) followed by any additional
+            # outputs. Optional input tensors may also be passed by value.
+            start = next((i for i, (name, _) in enumerate(signature)
+                          if name in ("out", "y") and not re.search(r"\bconst\b", fields[i][1])), None)
+            roles[owner[1], signature] = [
+                "Input" if re.search(r"\bconst\b", m[1]) else
+                "InPlace" if start is None else
+                "Output" if i >= start else "Input" for i, m in enumerate(fields)]
+    return roles
+
+
 def generate(header, output, manifest):
     content = Path(header).read_text(encoding="utf-8")
     operations, unsupported = discover(content)
+    roles = tensor_roles(header, content)
     lines = ['// Generated from the installed InfiniOps SDK. Do not edit.',
              '#include "execution.h"', '#include <infini/ops.h>',
              'namespace infini::infiniops {', 'void registerGeneratedBindings(Registry &registry) {']
     for operation in operations:
         fields = operation["parameters"]
-        params = ", ".join('{"' + f["name"] + '", "' + f["type"] + '"}' for f in fields)
+        signature = tuple((f["name"], f["type"]) for f in fields)
+        access = roles.get((operation["name"], signature), ["Unknown"] * len(fields))
+        for field, role in zip(fields, access):
+            field["role"] = role if re.search(r"\bTensor\b", field["type"]) else "Attribute"
+        params = ", ".join('{"' + f["name"] + '", "' + f["type"] + '", Role::' + f["role"] + '}' for f in fields)
         values = ", ".join(f'getArgument<{f["type"].replace("Tensor", "TensorView")}>(values.at({i}))' for i, f in enumerate(fields))
         lines += [f'  registry.add("{operation["name"]}", {{{params}}},',
                   '    [](const Values &values, const WorkspaceAllocator &allocate) {',

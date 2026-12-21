@@ -3,7 +3,9 @@
 #include "operators/infini_op.h"
 #include "operators/pooling.h"
 #include "operators/reshape.h"
+#include "operators/rms_norm.h"
 #include "operators/rope.h"
+#include "operators/unary.h"
 #include "test.h"
 #include "test_infini_aten.h"
 #include <cmath>
@@ -43,6 +45,17 @@ TEST(GeneratedInfiniOpsTest, GenericNodeClonePreservesBindings) {
     EXPECT_EQ(clone->getOpType(), OpType::InfiniOp);
     EXPECT_EQ(clone->getInputs(), op->getInputs());
     EXPECT_EQ(clone->getOutputs(), op->getOutputs());
+    auto fp16 = graph->addTensor({2, 4}, DataType::Float16);
+    EXPECT_FALSE(op->getOpPerfKey() ==
+                 op->clone({x, w}, {fp16})->getOpPerfKey());
+    auto invalid = make_ref<GraphObj>(rt);
+    auto a = invalid->addTensor({2}, DataType::Float32);
+    auto b = invalid->addTensor({2}, DataType::Float32);
+    auto c = invalid->addTensor({2}, DataType::Float32);
+    invalid->addOp<InfiniOpObj>("Add", Bindings{{"input", {a}}, {"out", {b}}},
+                                Bindings{{"other", {c}}});
+    invalid->dataMalloc();
+    EXPECT_THROW(rt->run(invalid), std::exception);
 }
 TEST(GeneratedInfiniOpsTest,
      GenericShapesAreExplicitAndValidationIsRecoverable) {
@@ -106,6 +119,14 @@ TEST(GeneratedInfiniOpsTest, RopeReadsPositionsAfterProducerOnEveryRun) {
             else
                 positions->copyin(
                     vector<int32_t>{int32_t(position), int32_t(position + 1)});
+            if (position == 3) {
+                // Only the producer can supply valid positions on a cold query.
+                if (positionType == DataType::Int64)
+                    produced->copyin(vector<int64_t>{-1, -1});
+                else
+                    produced->copyin(vector<int32_t>{-1, -1});
+                EXPECT_GE(rt->getPerfTime(graph), 0.);
+            }
             rt->run(graph);
             auto result = y->copyout<float>();
             EXPECT_EQ(x->copyout<float>(), values);
@@ -133,6 +154,31 @@ TEST(GeneratedInfiniOpsTest, RopeReadsPositionsAfterProducerOnEveryRun) {
     }
 }
 #if INFINITENSOR_TEST_HAS_ATEN
+TEST(GeneratedInfiniOpsTest, LogBasesAndSpatialViews) {
+    auto rt = runtime();
+    auto g = make_ref<GraphObj>(rt);
+    auto x = g->addTensor({1, 2, 4}, DataType::Float32);
+    auto w = g->addTensor({1, 2}, DataType::Float32);
+    x->setInput();
+    w->setWeight();
+    auto pooled = g->addOp<MaxPoolObj>(x, nullptr, 2, 2, 1, 1, 0, 0, 2, 2, 0)
+                      ->getOutput();
+    auto norm = g->addOp<RMSNormObj>(pooled, w, nullptr)->getOutput();
+    auto logs = TensorVec{};
+    for (auto base : {LogObj::LogE, LogObj::Log2, LogObj::Log10}) {
+        logs.push_back(g->addOp<LogObj>(pooled, nullptr, base)->getOutput());
+        logs.back()->setOutput();
+    }
+    norm->setOutput();
+    g->dataMalloc();
+    x->copyin(vector<float>{1, 8, 4, 6, 3, 4, 1, 2});
+    w->copyin(vector<float>{1, 1});
+    rt->run(g);
+    EXPECT_NEAR(norm->copyout<float>()[0], 8 / std::sqrt(50.f), 1e-5);
+    EXPECT_NEAR(logs[0]->copyout<float>()[0], std::log(8.f), 1e-5);
+    EXPECT_NEAR(logs[1]->copyout<float>()[0], 3.f, 1e-5);
+    EXPECT_NEAR(logs[2]->copyout<float>()[0], std::log10(8.f), 1e-5);
+}
 TEST(GeneratedInfiniOpsTest, PoolingSpatialChangesAndCeilBoundary) {
     auto rt = runtime();
     auto graph = make_ref<GraphObj>(rt);

@@ -20,7 +20,8 @@ using Value =
     std::variant<std::monostate, TensorView, std::vector<TensorView>, int64_t,
                  double, bool, std::string, std::vector<int64_t>, DataType>;
 using Values = std::vector<Value>;
-using NamedValues = std::map<std::string, Value>;
+enum class Role { Input, Output, Attribute, InPlace, Unknown };
+using NamedValues = std::map<std::string, std::pair<Role, Value>>;
 using MemoryAllocator = std::function<std::shared_ptr<void>(size_t)>;
 struct Workspace {
     size_t bytes = 0;
@@ -117,6 +118,7 @@ Step prepareTyped(const WorkspaceAllocator &allocate, const Args &...args) {
 struct Parameter {
     std::string name;
     std::string type;
+    Role role;
 };
 class Registry {
     using Factory =
@@ -129,6 +131,9 @@ class Registry {
 
   public:
     static Registry &instance();
+    bool contains(const std::string &name) const {
+        return operations.count(name);
+    }
     void add(std::string name, std::vector<Parameter> parameters,
              Factory factory);
     Step prepare(const std::string &name, const Values &values,

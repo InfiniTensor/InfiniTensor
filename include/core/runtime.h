@@ -86,6 +86,7 @@ class RuntimeObj : public std::enable_shared_from_this<RuntimeObj> {
     virtual string toString() const = 0;
 
     int getDeviceId() const { return deviceId; }
+    virtual int getDeviceTypeId() const { return 0; }
 
     virtual void invalidateGraphCaptureCache(uint64_t) noexcept {}
     virtual void runWithGraph(const Graph &) {

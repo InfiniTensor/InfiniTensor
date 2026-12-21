@@ -40,6 +40,13 @@ void OperatorObj::replaceInput(Tensor t1, Tensor t2) {
 
 OpPerfKey OperatorObj::getOpPerfKey() const {
     auto workloadVector = getWorkloadVector();
+    if (!outputs.empty() && outputs.front()) {
+        const auto runtime = outputs.front()->getRuntime();
+        if (runtime->isInfini()) {
+            workloadVector.push_back(runtime->getDeviceTypeId());
+            workloadVector.push_back(runtime->getDeviceId());
+        }
+    }
     // Calculate hash of workload, i.e. hash with shape. This is different from
     // Operator::hash, which hashes operator attributes and ignores tensor
     // shapes.

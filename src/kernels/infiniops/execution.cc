@@ -4,6 +4,11 @@
 #include <nlohmann/json.hpp>
 #include <stdexcept>
 namespace infini::infiniops {
+NLOHMANN_JSON_SERIALIZE_ENUM(Role, {{Role::Unknown, "unknown"},
+                                    {Role::Input, "input"},
+                                    {Role::Output, "output"},
+                                    {Role::Attribute, "attribute"},
+                                    {Role::InPlace, "inplace"}})
 namespace {
 Value normalize(const std::string &type, const Value &value) {
     auto base = type;
@@ -128,17 +133,25 @@ Step Registry::prepare(const std::string &name, const NamedValues &values,
                 }
                 ordered.emplace_back(std::monostate{});
             } else {
-                auto normalized = normalize(param.type, value->second);
+                if (param.role != value->second.first) {
+                    matches = false;
+                    break;
+                }
+                auto normalized = normalize(param.type, value->second.second);
                 matches &= accepts(param.type, normalized);
                 ordered.push_back(std::move(normalized));
                 ++consumed;
             }
         }
-        if (matches && consumed == values.size())
-            return prepare(name, ordered, allocate);
+        if (matches && consumed == values.size()) {
+            auto step = overload.factory(ordered, allocate);
+            step.name = name;
+            return step;
+        }
     }
-    IT_ASSERT(false,
-              "InfiniOps named argument signature mismatch for '" + name + "'");
+    IT_ASSERT(false, "InfiniOps named argument signature or input/output role "
+                     "mismatch for '" +
+                         name + "'");
     return {};
 }
 bool Registry::simple(const std::string &name, size_t inputs,
@@ -164,7 +177,8 @@ std::string Registry::schemas() const {
         for (const auto &overload : overloads) {
             auto params = nlohmann::json::array();
             for (const auto &p : overload.parameters)
-                params.push_back({{"name", p.name}, {"type", p.type}});
+                params.push_back(
+                    {{"name", p.name}, {"type", p.type}, {"role", p.role}});
             result[name].push_back(params);
         }
     }

@@ -13,7 +13,8 @@ class NativeRmsNormCompatibility final : public CpuKernelWithoutConfig {
             "RmsNorm",
             infiniops::Values{
                 infiniops::toInfiniOpsTensor(op->getInputs(0), runtime),
-                infiniops::toInfiniOpsTensor(op->getInputs(1), runtime),
+                infiniops::contiguousView(op->getInputs(1), runtime,
+                                          {op->getInputs(1)->size()}),
                 double(1e-6),
                 infiniops::toInfiniOpsTensor(op->getOutput(), runtime)},
             noopWorkspace);

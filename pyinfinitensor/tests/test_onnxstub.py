@@ -459,6 +459,36 @@ class TestOnnxStubExport(unittest.TestCase):
 
 
 class TestOnnxStubInfini(unittest.TestCase):
+    @unittest.skipUnless(hasattr(backend, "InfiniRuntime"), "InfiniOps provider not built")
+    def test_strided_views_after_activation(self):
+        bias = np.array([1, -2, 3, -4], np.float32)
+        model = make_model(
+            [
+                helper.make_node("Add", ["x", "bias"], ["z"]),
+                helper.make_node("Relu", ["z"], ["a"]),
+                helper.make_node("Transpose", ["a"], ["t"], perm=[1, 0]),
+                helper.make_node("Expand", ["t", "shape"], ["e"]),
+                helper.make_node("Slice", ["e", "start", "end", "axis", "step"], ["y"]),
+            ],
+            [value_info("x", [2, 4])],
+            [value_info("y", [3, 2, 2])],
+            [
+                initializer("bias", bias),
+                initializer("shape", [3, 4, 2], np.int64),
+                initializer("start", [1], np.int64),
+                initializer("end", [4], np.int64),
+                initializer("axis", [1], np.int64),
+                initializer("step", [2], np.int64),
+            ],
+        )
+        stub = import_model(model, backend.InfiniRuntime(backend.default_infini_device(), 0))
+        for offset in (0, 5):
+            x = np.arange(8, dtype=np.float32).reshape(2, 4) + offset
+            stub.inputs["x"].copyin_numpy(x)
+            stub.run()
+            expected = np.broadcast_to(np.maximum(x + bias, 0).T, (3, 4, 2))[:, 1::2]
+            np.testing.assert_array_equal(stub.outputs["y"].copyout_numpy(), expected)
+
     @unittest.skipUnless(
         hasattr(backend, "InfiniRuntime"), "InfiniOps provider not built"
     )

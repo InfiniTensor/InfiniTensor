@@ -12,7 +12,7 @@
 
 ## 接入算子与模型
 
-InfiniTensor 从已安装 InfiniOps SDK 的公开工厂声明生成绑定和 schema。输出文件位于构建目录的 `generated/infiniops_bindings.cc` 与 `generated/infiniops_bindings.json`；清单记录已支持签名及不支持的参数类型。
+InfiniTensor 从已安装 InfiniOps SDK 的公开工厂和算子声明生成绑定和 schema。输出文件位于构建目录的 `generated/infiniops_bindings.cc` 与 `generated/infiniops_bindings.json`。清单记录参数角色、已支持签名及不支持的参数类型。使用 `infini_op()` 时，输入、输出和属性必须与 schema 中的 `role` 一致。原地读写或角色不明确的参数需要显式 lowering。
 
 扩展时按职责选择入口：
 

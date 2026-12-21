@@ -72,6 +72,13 @@ makeInfiniOpsTensor(void *data, const ::infini::rt::TensorView::Shape &shape,
 }
 
 inline ::infini::ops::Tensor
+contiguousView(const Tensor &t, const RuntimeObj *runtime,
+               const ::infini::ops::Tensor::Shape &shape) {
+    return makeInfiniOpsTensor(t->getRawDataPtr<void *>(), shape,
+                               toInfiniOpsDataType(t->getDType()), runtime);
+}
+
+inline ::infini::ops::Tensor
 toInfiniOpsBroadcastTensor(const Tensor &tensor, const Shape &outputDims,
                            const RuntimeObj *context) {
     IT_ASSERT(tensor != nullptr);

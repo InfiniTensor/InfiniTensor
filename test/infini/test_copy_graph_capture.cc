@@ -218,6 +218,11 @@ TEST_F(InfiniCopyGraphIntegrationTest, ComputeReshapeComputeOrdering) {
     const bool captureSafe =
         std::all_of(prepared->plan.steps.begin(), prepared->plan.steps.end(),
                     [](const auto &step) { return step.captureSafe; });
+    // Native NVIDIA Add is capture-safe. Never let fallback mask a regression.
+    if (runtime->getInfiniDevice().type() ==
+        ::infini::rt::Device::Type::kNvidia) {
+        ASSERT_TRUE(captureSafe);
+    }
     for (int iteration = 0; iteration < 5; ++iteration) {
         vector<float> values{float(iteration + 1), -2, 3, float(iteration + 4)};
         input->copyin(values);

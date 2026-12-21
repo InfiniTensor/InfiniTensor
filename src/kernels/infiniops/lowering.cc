@@ -3,7 +3,6 @@
 #include "operators/batch_norm.h"
 #include "operators/concat.h"
 #include "operators/conv.h"
-#include "operators/expand.h"
 #include "operators/infini_op.h"
 #include "operators/matmul.h"
 #include "operators/pooling.h"
@@ -18,6 +17,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <unordered_set>
 
 namespace infini::infiniops {
 namespace {
@@ -70,6 +70,17 @@ TensorView transposed(TensorView tensor, bool transpose) {
     std::swap(strides[strides.size() - 1], strides[strides.size() - 2]);
     return {tensor.data(), shape, tensor.dtype(), tensor.device(), strides};
 }
+// Materialize a strided view into the contiguous IR output. The CPU SDK
+// exposes strided same-type Cast instead of Copy.
+void materialize(Builder &builder, const TensorView &src,
+                 const TensorView &dst) {
+    IT_ASSERT(src.shape() == dst.shape() && src.dtype() == dst.dtype());
+    if (src.device().type() != ::infini::rt::Device::Type::kCpu &&
+        Registry::instance().contains("Copy"))
+        builder.emit("Copy", src, false, dst);
+    else
+        builder.emit("Cast", src, dst);
+}
 Value jsonValue(const nlohmann::json &value) {
     if (value.is_null())
         return std::monostate{};
@@ -102,19 +113,22 @@ Value jsonValue(const nlohmann::json &value) {
 void generic(const InfiniOpObj &op, const RuntimeObj *runtime,
              Builder &builder) {
     NamedValues values;
-    const auto bind = [&](const auto &bindings, const TensorVec &tensors) {
+    const auto bind = [&](const auto &bindings, const TensorVec &tensors,
+                          Role role) {
         for (const auto &[name, range] : bindings) {
             std::vector<TensorView> views;
             for (size_t i = 0; i < range.second; ++i)
                 views.push_back(view(tensors.at(range.first + i), runtime));
-            values.emplace(name,
-                           range.second == 1 ? Value{views[0]} : Value{views});
+            values.emplace(name, std::make_pair(role, range.second == 1
+                                                          ? Value{views[0]}
+                                                          : Value{views}));
         }
     };
-    bind(op.getInputBindings(), op.getInputs());
-    bind(op.getOutputBindings(), op.getOutputs());
+    bind(op.getInputBindings(), op.getInputs(), Role::Input);
+    bind(op.getOutputBindings(), op.getOutputs(), Role::Output);
     for (const auto &item : op.getAttributes().items())
-        values.emplace(item.key(), jsonValue(item.value()));
+        values.emplace(item.key(), std::make_pair(Role::Attribute,
+                                                  jsonValue(item.value())));
     builder.emit(op.getOperation(), values);
 }
 std::vector<int64_t> readPositions(const Tensor &pos,
@@ -328,7 +342,10 @@ bool lower(const Operator &node, const RuntimeObj *runtime, Builder &builder) {
         return true;
     }
     if (type == OpType::RMSNorm) {
-        builder.emit("RmsNorm", input(0), input(1), 1e-6f, output());
+        auto weight = node->getInputs(1);
+        builder.emit("RmsNorm", input(0),
+                     contiguousView(weight, runtime, {weight->size()}), 1e-6f,
+                     output());
         return true;
     }
     if (type == OpType::Softmax) {
@@ -370,33 +387,53 @@ bool lower(const Operator &node, const RuntimeObj *runtime, Builder &builder) {
     if (type == OpType::MaxPool || type == OpType::AveragePool) {
         const auto op = as<PoolingObj>(node);
         const auto [ph, pw, sh, sw, dh, dw] = op->getPadStrideDilation();
-        const std::vector<int64_t> kernel{op->getKh(), op->getKw()},
-            stride{sh, sw}, padding{ph, pw};
+        const bool oneD = node->getInputs(0)->getRank() == 3;
+        const auto spatial = [&](int h, int w, int neutral = 1) {
+            return std::vector<int64_t>{oneD ? neutral : h, w};
+        };
+        const auto poolView = [&](const Tensor &t) {
+            if (!oneD)
+                return view(t, runtime);
+            auto dims = t->getDims();
+            dims.insert(dims.begin() + 2, 1); // NCL -> NC1L
+            return contiguousView(t, runtime,
+                                  TensorView::Shape(dims.begin(), dims.end()));
+        };
+        auto src = poolView(node->getInputs(0)),
+             dst = poolView(node->getOutput());
+        const auto kernel = spatial(op->getKh(), op->getKw()),
+                   stride = spatial(sh, sw), padding = spatial(ph, pw, 0);
         if (type == OpType::MaxPool)
-            builder.emit("MaxPool2d", input(), kernel, stride, padding,
-                         std::vector<int64_t>{dh, dw}, op->getCeilMode() != 0,
-                         output());
+            builder.emit("MaxPool2d", src, kernel, stride, padding,
+                         spatial(dh, dw), op->getCeilMode() != 0, dst);
         else {
-            IT_ASSERT(dh == 1 && dw == 1, "AvgPool dilation is unsupported");
-            builder.emit("AvgPool2d", input(), kernel, stride, padding,
+            IT_ASSERT((oneD || dh == 1) && dw == 1,
+                      "AvgPool dilation is unsupported");
+            builder.emit("AvgPool2d", src, kernel, stride, padding,
                          op->getCeilMode() != 0, true, std::optional<int64_t>{},
-                         output());
+                         dst);
         }
         return true;
     }
     if (type == OpType::Transpose) {
-        const auto op = as<TransposeObj>(node);
-        const auto perm = op->getPermute();
-        builder.emit("PermuteCopy", input(),
-                     std::vector<int64_t>(perm.begin(), perm.end()), output());
+        auto src = input();
+        TensorView::Shape dims;
+        TensorView::Strides strides;
+        for (int axis : as<TransposeObj>(node)->getPermute()) {
+            dims.push_back(src.size(axis));
+            strides.push_back(src.stride(axis));
+        }
+        materialize(builder,
+                    {src.data(), dims, src.dtype(), src.device(), strides},
+                    output());
         return true;
     }
     if (type == OpType::Expand) {
-        const auto op = as<ExpandObj>(node);
-        const auto shape = op->getShape();
-        builder.emit("ExpandCopy", input(),
-                     std::vector<int64_t>(shape.begin(), shape.end()), false,
-                     output());
+        materialize(builder,
+                    toInfiniOpsBroadcastTensor(node->getInputs(0),
+                                               node->getOutput()->getDims(),
+                                               runtime),
+                    output());
         return true;
     }
     if (type == OpType::Slice) {
@@ -411,17 +448,16 @@ bool lower(const Operator &node, const RuntimeObj *runtime, Builder &builder) {
         for (size_t i = 0; i < dims.size(); ++i) {
             IT_ASSERT(starts[i] >= 0 && steps[i] > 0,
                       "Negative Slice steps are unsupported");
-            offset += starts[i] * strides[i];
+            offset += size_t(starts[i]) * strides[i];
             shape.push_back(dims[i]);
-            viewStrides.push_back(strides[i] * steps[i]);
+            viewStrides.push_back(size_t(strides[i]) * steps[i]);
         }
         auto ptr = op->getInputs(0)->getRawDataPtr<uint8_t *>() +
                    offset * op->getDType().getSize();
         auto sliced =
             makeInfiniOpsTensor(ptr, shape, toInfiniOpsDataType(op->getDType()),
                                 runtime, viewStrides);
-        builder.emit("SliceCopy", sliced, int64_t{0}, std::optional<int64_t>{},
-                     std::optional<int64_t>{}, int64_t{1}, output());
+        materialize(builder, sliced, output());
         return true;
     }
     if (type == OpType::Clip) {
@@ -460,9 +496,36 @@ bool lower(const Operator &node, const RuntimeObj *runtime, Builder &builder) {
             output());
         return true;
     }
-    // Same-name, attribute-free tensor signatures need no handwritten adapter.
+    if (type == OpType::Cast) {
+        // CastObj already resolved the conversion into the output dtype.
+        builder.emit("Cast", input(), output());
+        return true;
+    }
+    if (type == OpType::Log) {
+        const auto base = as<LogObj>(node)->getType();
+        IT_ASSERT(base == LogObj::LogE || base == LogObj::Log2 ||
+                  base == LogObj::Log10);
+        builder.emit(base == LogObj::Log2    ? "Log2"
+                     : base == LogObj::Log10 ? "Log10"
+                                             : "Log",
+                     input(), output());
+        return true;
+    }
+    // A matching SDK signature alone does not establish IR semantics.
+    static const std::unordered_set<OpType::underlying_t> direct{
+        OpType::Abs,        OpType::Acos,  OpType::Acosh,
+        OpType::Asin,       OpType::Asinh, OpType::Atan,
+        OpType::Atanh,      OpType::Ceil,  OpType::Cos,
+        OpType::Cosh,       OpType::Erf,   OpType::Exp,
+        OpType::Floor,      OpType::Neg,   OpType::Relu,
+        OpType::Silu,       OpType::Round, OpType::Sigmoid,
+        OpType::Sin,        OpType::Sinh,  OpType::Sqrt,
+        OpType::Tan,        OpType::Tanh,  OpType::Div,
+        OpType::Pow,        OpType::Sub,   OpType::Equal,
+        OpType::Greater,    OpType::Less,  OpType::GreaterOrEqual,
+        OpType::LessOrEqual};
     const auto name = std::string(type.toString());
-    if ((type.isUnary() || type.isBinary()) &&
+    if (direct.count(type.underlying()) &&
         Registry::instance().simple(name, node->getInputs().size(),
                                     node->getOutputs().size())) {
         Values values;

@@ -6,6 +6,7 @@ TransposeObj::TransposeObj(GraphObj *graph, Tensor input, Tensor output,
     : OperatorObj(OpType::Transpose, {input}, {output}) {
     auto rank = input->getRank();
     if (permute.empty()) {
+        transposePermute.resize(rank);
         for (size_t i = 0; i < rank; ++i) {
             transposePermute[i] = i;
         }
@@ -22,8 +23,11 @@ optional<vector<Shape>> TransposeObj::inferShape(const TensorVec &inputs) {
     auto output_dim = input_dim;
     int rank = A->getRank();
 
+    IT_ASSERT(transposePermute.size() == input_dim.size());
+    vector<bool> seen(rank);
     for (auto index : transposePermute) {
-        IT_ASSERT(index < rank);
+        IT_ASSERT(index >= 0 && index < rank && !seen[index]);
+        seen[index] = true;
     }
     for (int i = 0; i < rank; ++i) {
         output_dim[i] = input_dim[transposePermute[i]];

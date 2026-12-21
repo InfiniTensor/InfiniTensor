@@ -117,6 +117,9 @@ class InfiniRuntimeObj final : public RuntimeObj {
     const ::infini::rt::Device &getInfiniDevice() const {
         return runtimeDevice;
     }
+    int getDeviceTypeId() const override {
+        return static_cast<int>(runtimeDevice.type());
+    }
     string toString() const override;
 
   private:

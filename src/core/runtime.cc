@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <unordered_map>
 namespace infini {
 void CpuRuntimeObj::run(const Graph &graph, bool tune, bool profiling) const {
     IT_ASSERT(graph != nullptr, "Cannot run a null graph");
@@ -64,26 +65,38 @@ void CpuRuntimeObj::run(const Graph &graph, bool tune, bool profiling) const {
 }
 
 namespace {
-// Search can query an unallocated graph. Time only the missing node on
-// private storage so in-place providers cannot change the caller's tensors.
-Graph profilingGraph(const Runtime &runtime, const Operator &op) {
-    auto probe = make_ref<GraphObj>(runtime);
+// A cold timing pass needs the same producer/consumer edges as execution.
+// Allocate private storage even for unallocated search graphs. Never read
+// intermediate values from the caller or mutate its inputs during tuning.
+Graph profilingGraph(const Graph &graph) {
+    auto probe = make_ref<GraphObj>(graph->getRuntime());
+    std::unordered_map<TensorObj *, Tensor> copies;
     const auto clone = [&](const TensorVec &tensors) {
         TensorVec result;
         for (const auto &t : tensors) {
-            auto tmp = probe->addTensor(t->clone());
-            tmp->dataMalloc();
-            if (t->hasData() && t->getDataBlob()->getBytes() >= t->getBytes())
-                tmp->copyData(t);
-            else
-                tmp->setData([](void *data, size_t n, DataType dtype) {
-                    std::memset(data, 0, n * dtype.getSize());
-                });
+            auto &tmp = copies[t.get()];
+            if (!tmp)
+                tmp = probe->addTensor(t->clone());
             result.push_back(tmp);
         }
         return result;
     };
-    probe->cloneOperator(op, clone(op->getInputs()), clone(op->getOutputs()));
+    for (const auto &op : graph->getOperators())
+        probe->cloneOperator(op, clone(op->getInputs()),
+                             clone(op->getOutputs()));
+    // Reuse the graph allocator's topological sort and lifetime planning.
+    probe->dataMalloc();
+    for (const auto &[original, tmp] : copies) {
+        if (tmp->getSource())
+            continue;
+        if (original->hasData() &&
+            original->getDataBlob()->getBytes() >= original->getBytes())
+            tmp->copyData(original);
+        else
+            tmp->setData([](void *data, size_t n, DataType dtype) {
+                std::memset(data, 0, n * dtype.getSize());
+            });
+    }
     return probe;
 }
 } // namespace
@@ -103,7 +116,7 @@ double RuntimeObj::getPerfTime(const Graph &graph, bool profiling) const {
         auto perfData = perfEngine.getPerfData(perfKey);
 
         if (!perfData && isInfini()) {
-            run(profilingGraph(graph->getRuntime(), op), true);
+            run(profilingGraph(graph), true);
             perfData = perfEngine.getPerfData(perfKey);
             IT_ASSERT(perfData, "Prepared execution did not record node time");
         }

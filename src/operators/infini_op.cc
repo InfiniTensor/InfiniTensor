@@ -69,16 +69,20 @@ std::string InfiniOpObj::toString() const {
     return "InfiniOp[" + operation + "]" + attributes.dump();
 }
 vector<int> InfiniOpObj::getOpAttrVector() const {
-    const auto text = toString();
+    const auto text = nlohmann::json::array({operation, attributes,
+                                             inputBindings, outputBindings})
+                          .dump();
     return vector<int>(text.begin(), text.end());
 }
 vector<int> InfiniOpObj::getWorkloadVector() const {
     auto result = getOpAttrVector();
-    for (const auto &tensor : inputs) {
-        const auto shape = tensor->getDims();
-        result.push_back(shape.size());
-        result.insert(result.end(), shape.begin(), shape.end());
-    }
+    for (auto tensors : {&inputs, &outputs})
+        for (const auto &tensor : *tensors) {
+            const auto shape = tensor->getDims();
+            result.push_back(tensor->getDType().getIndex());
+            result.push_back(shape.size());
+            result.insert(result.end(), shape.begin(), shape.end());
+        }
     return result;
 }
 } // namespace infini

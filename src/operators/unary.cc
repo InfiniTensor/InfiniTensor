@@ -335,13 +335,15 @@ std::string LogObj::toString() const {
 }
 
 vector<int> LogObj::getWorkloadVector() const {
-    vector<int> ret{type.underlying()};
+    auto ret = getOpAttrVector();
     const Shape shape = outputs[0]->getDims();
     ret.insert(ret.end(), shape.begin(), shape.end());
     return ret;
 }
 
-vector<int> LogObj::getOpAttrVector() const { return {type.underlying()}; }
+vector<int> LogObj::getOpAttrVector() const {
+    return {type.underlying(), logType};
+}
 
 EluObj::EluObj(GraphObj *graph, Tensor input, Tensor output, float alpha)
     : OperatorObj(OpType::Elu, {input}, {output}), alpha(alpha) {

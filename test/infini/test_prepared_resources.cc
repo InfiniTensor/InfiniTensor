@@ -99,7 +99,9 @@ Ref<InfiniRuntimeObj> runtime(size_t capacity = 2) {
 }
 [[maybe_unused]] const bool registered = [] {
     Registry::instance().add(
-        "PreparedScratchProbe", {{"input", "Tensor"}, {"out", "Tensor"}},
+        "PreparedScratchProbe",
+        {{"input", "Tensor", infiniops::Role::Input},
+         {"out", "Tensor", infiniops::Role::Output}},
         [](const Values &values, const WorkspaceAllocator &allocate) {
             auto track = [&](size_t bytes) {
                 auto slot = allocate(bytes);
