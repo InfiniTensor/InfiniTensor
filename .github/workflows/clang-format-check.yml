@@ -6,9 +6,6 @@ on:
       - "**.md"
       - "LICENSE"
   pull_request:
-    paths-ignore:
-      - "**.md"
-      - "LICENSE"
 
 jobs:
   formatting-check:
@@ -21,7 +18,7 @@ jobs:
           - "src"
           - "test"
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
     - name: Run clang-format style check for C/C++/Protobuf programs.
       uses: jidicula/clang-format-action@v4.8.0
       with:

@@ -6,9 +6,6 @@ on:
       - "**.md"
       - "LICENSE"
   pull_request:
-    paths-ignore:
-      - "**.md"
-      - "LICENSE"
 
 env:
   protobuf-download: https://github.com/protocolbuffers/protobuf/releases/download/v21.12/protobuf-cpp-3.21.12.tar.gz
@@ -21,16 +18,38 @@ env:
   efficientnet-download: https://github.com/InfiniTensor/InfiniTensor/releases/download/test-models/efficientnet-lite4-11.onnx
 
 jobs:
+  changes:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      docs_only: ${{ steps.diff.outputs.docs_only }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 2
+    - id: diff
+      # Compare the PR merge commit with its base parent.
+      run: |
+        if git diff --quiet HEAD^1 HEAD -- . ':(exclude)*.md' ':(top,exclude)LICENSE'; then
+          echo "docs_only=true" >> "$GITHUB_OUTPUT"
+        fi
+
   build:
     name: Build
+    needs: changes
+    # Skip the job, not the workflow, so required checks still report a result.
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
+    env:
+      # CMake 4 dropped the policy version requested by the pinned pybind11.
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
     steps:
-    - uses: actions/checkout@v3
+    - uses: actions/checkout@v4
       with:
         submodules: recursive
 
     - name: Set up Python ${{ env.python-version }}
-      uses: actions/setup-python@v4
+      uses: actions/setup-python@v5
       with:
         python-version: ${{ env.python-version }}
 
