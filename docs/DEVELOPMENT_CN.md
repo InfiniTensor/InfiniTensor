@@ -14,6 +14,8 @@
 
 InfiniTensor 从已安装 InfiniOps SDK 的公开工厂和算子声明生成绑定和 schema。输出文件位于构建目录的 `generated/infiniops_bindings.cc` 与 `generated/infiniops_bindings.json`。清单记录参数角色、已支持签名及不支持的参数类型。使用 `infini_op()` 时，输入、输出和属性必须与 schema 中的 `role` 一致。原地读写或角色不明确的参数需要显式 lowering。
 
+生成器优先使用 SDK 安装目录中的 `torch_ops_metadata.json` 确定参数角色。未提供元数据时，按完整命名空间和签名匹配公开声明，仅接受已知的输出布局。CPU 上的普通二维和三维卷积可使用 ATen SDK 的 `ThnnConv2d` 和 `SlowConv3d`。分组卷积或非单位膨胀仍需 SDK 提供 `Convolution`。
+
 扩展时按职责选择入口：
 
 1. **直接构图**：算子已有公开工厂且参数类型受生成器支持时，使用 `InfiniOp`／`infini_op()`，由前端提供输出 shape 和 dtype。

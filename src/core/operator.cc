@@ -43,8 +43,24 @@ OpPerfKey OperatorObj::getOpPerfKey() const {
     if (!outputs.empty() && outputs.front()) {
         const auto runtime = outputs.front()->getRuntime();
         if (runtime->isInfini()) {
+            workloadVector.insert(workloadVector.begin(),
+                                  workloadVector.size());
             workloadVector.push_back(runtime->getDeviceTypeId());
             workloadVector.push_back(runtime->getDeviceId());
+            for (const auto *tensors : {&inputs, &outputs}) {
+                workloadVector.push_back(tensors->size());
+                for (const auto &t : *tensors) {
+                    if (!t) {
+                        workloadVector.push_back(-1);
+                        continue;
+                    }
+                    const auto shape = t->getDims();
+                    workloadVector.push_back(t->getDTypeIndex());
+                    workloadVector.push_back(shape.size());
+                    workloadVector.insert(workloadVector.end(), shape.begin(),
+                                          shape.end());
+                }
+            }
         }
     }
     // Calculate hash of workload, i.e. hash with shape. This is different from

@@ -72,14 +72,21 @@ TensorView transposed(TensorView tensor, bool transpose) {
 }
 // Materialize a strided view into the contiguous IR output. The CPU SDK
 // exposes strided same-type Cast instead of Copy.
-void materialize(Builder &builder, const TensorView &src,
-                 const TensorView &dst) {
+void materialize(Builder &builder, TensorView src, TensorView dst) {
     IT_ASSERT(src.shape() == dst.shape() && src.dtype() == dst.dtype());
+    // These kernels dispatch on numeric types. Preserve the mask bytes and
+    // element strides without changing the logical dtype of either tensor.
+    const auto storageView = [](TensorView &t) {
+        return t.dtype() == DataType::kBool
+                   ? TensorView{t.data(), t.shape(), DataType::kUInt8,
+                                t.device(), t.strides()}
+                   : t;
+    };
     if (src.device().type() != ::infini::rt::Device::Type::kCpu &&
         Registry::instance().contains("Copy"))
-        builder.emit("Copy", src, false, dst);
+        builder.emit("Copy", storageView(src), false, storageView(dst));
     else
-        builder.emit("Cast", src, dst);
+        builder.emit("Cast", storageView(src), storageView(dst));
 }
 Value jsonValue(const nlohmann::json &value) {
     if (value.is_null())
@@ -297,10 +304,22 @@ bool lower(const Operator &node, const RuntimeObj *runtime, Builder &builder) {
             groups = op->getNumGroups();
             activation = op->getAct();
         }
-        builder.emit("Convolution", input(0), input(1),
-                     std::optional<TensorView>{}, stride, pad, dilation, false,
-                     std::vector<int64_t>(stride.size(), 0), int64_t(groups),
-                     output());
+        // The default ATen CPU SDK exports rank-specific convolutions.
+        const auto cpuOp = type == OpType::Conv ? "ThnnConv2d" : "SlowConv3d";
+        if (input(0).device().type() == ::infini::rt::Device::Type::kCpu &&
+            Registry::instance().contains(cpuOp) && groups == 1 &&
+            std::all_of(dilation.begin(), dilation.end(),
+                        [](int64_t d) { return d == 1; })) {
+            const auto &dims = node->getInputs(1)->getDims();
+            builder.emit(cpuOp, input(0), input(1), std::optional<TensorView>{},
+                         std::vector<int64_t>(dims.begin() + 2, dims.end()),
+                         stride, pad, output());
+        } else {
+            builder.emit("Convolution", input(0), input(1),
+                         std::optional<TensorView>{}, stride, pad, dilation,
+                         false, std::vector<int64_t>(stride.size(), 0),
+                         int64_t(groups), output());
+        }
         if (activation == ActType::Relu)
             builder.emit("Relu", output(), output());
         else if (activation == ActType::Sigmoid)

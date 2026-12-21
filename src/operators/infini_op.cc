@@ -74,15 +74,5 @@ vector<int> InfiniOpObj::getOpAttrVector() const {
                           .dump();
     return vector<int>(text.begin(), text.end());
 }
-vector<int> InfiniOpObj::getWorkloadVector() const {
-    auto result = getOpAttrVector();
-    for (auto tensors : {&inputs, &outputs})
-        for (const auto &tensor : *tensors) {
-            const auto shape = tensor->getDims();
-            result.push_back(tensor->getDType().getIndex());
-            result.push_back(shape.size());
-            result.insert(result.end(), shape.begin(), shape.end());
-        }
-    return result;
-}
+vector<int> InfiniOpObj::getWorkloadVector() const { return getOpAttrVector(); }
 } // namespace infini

@@ -47,6 +47,7 @@ std::string TransposeObj::toString() const {
 
 vector<int> TransposeObj::getWorkloadVector() const {
     vector<int> ret{type.underlying()};
+    ret.insert(ret.end(), transposePermute.begin(), transposePermute.end());
     const Shape shape = outputs[0]->getDims();
     ret.insert(ret.end(), shape.begin(), shape.end());
     return ret;

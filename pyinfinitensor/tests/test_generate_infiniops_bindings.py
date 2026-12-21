@@ -59,6 +59,20 @@ class PublicSdkContractTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Incomplete"):
             bindings.discover(header + "struct detail::OperatorFactory<::infini::ops::Broken> {")
 
+    def test_qualified_outputs_and_mutable_inputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            include = Path(directory) / "include"
+            (include / "base").mkdir(parents=True)
+            header = include / "infini" / "sdk.h"
+            (include / "base" / "rank.h").write_text(
+                "namespace infini::ops::sample { class Rank : public Operator<Rank> {"
+                " void operator()(const Tensor x, Tensor values, Tensor indices) const;"
+                " void operator()(const Tensor x, Tensor cache, Tensor out) const; }; }")
+            roles = bindings.tensor_roles(header, '#include "base/rank.h"')
+            self.assertEqual(list(roles.values()), [
+                ["Input", "Output", "Output"], ["Input", "InPlace", "Output"]])
+            self.assertEqual({name for name, _ in roles}, {"sample::Rank"})
+
     def test_every_unbound_factory_is_reported(self):
         header = sdk("special::Example", "const Special& config")
         header += "struct detail::OperatorFactory<::infini::ops::Empty> {};"

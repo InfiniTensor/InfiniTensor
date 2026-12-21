@@ -120,8 +120,10 @@ class ConvBaseObj : public OperatorObj {
     ActType getAct() const { return act; }
     virtual int getNumGroups() const = 0;
 
-  private:
+  protected:
     vector<int> getWorkloadVector() const override;
+
+  private:
     vector<int> getOpAttrVector() const override;
     /**
      * @brief Set the Auxilary Attributes: nchwrfs and padding (ph, pw) if
@@ -180,6 +182,7 @@ class Conv3dObj : public ConvBaseObj {
     }
 
   private:
+    vector<int> getWorkloadVector() const override;
     void setAuxilaryAttributes(PaddingMode mode) override;
 };
 

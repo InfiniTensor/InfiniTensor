@@ -2,6 +2,7 @@
 #include "../../src/kernels/infiniops/tensor_view.h"
 #include "core/infini_runtime.h"
 #include "operators/infini_op.h"
+#include "operators/reshape.h"
 #include "operators/unary.h"
 #include "test.h"
 #include "test_infini_aten.h"
@@ -162,6 +163,14 @@ TEST(PreparedResourcesTest, ColdTimingPreservesLiveInputsAndReusesRecords) {
     const auto ms = rt->getPerfTime(g);
     EXPECT_GE(ms, 0.);
     EXPECT_EQ(ms, rt->getPerfTime(g));
+    // A new independent branch must not run the cached, mutating provider.
+    auto w = g->addTensor({4, 4}, DataType::Float32);
+    w->setWeight();
+    w->dataMalloc();
+    w->copyin(values);
+    g->addOp<IdentityObj>(w, nullptr);
+    EXPECT_GE(rt->getPerfTime(g), ms);
+    EXPECT_EQ(w->copyout<float>(), values);
     EXPECT_EQ(scratch_test::calls, 2);
     EXPECT_EQ(x->copyout<float>(), updated);
     EXPECT_EQ(y->copyout<float>(), values);

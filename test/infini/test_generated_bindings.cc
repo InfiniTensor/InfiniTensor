@@ -1,15 +1,20 @@
 #include "core/graph.h"
 #include "core/infini_runtime.h"
+#include "operators/conv.h"
+#include "operators/expand.h"
 #include "operators/infini_op.h"
 #include "operators/pooling.h"
 #include "operators/reshape.h"
 #include "operators/rms_norm.h"
 #include "operators/rope.h"
+#include "operators/slice.h"
+#include "operators/transpose.h"
 #include "operators/unary.h"
 #include "test.h"
 #include "test_infini_aten.h"
 #include <cmath>
 #include <map>
+#include <numeric>
 
 namespace infini {
 namespace {
@@ -19,6 +24,24 @@ Ref<InfiniRuntimeObj> runtime() {
     return make_ref<InfiniRuntimeObj>(
         string(::infini::rt::Device::StringFromType(
             ::infini::rt::runtime_device_type())));
+}
+TEST(GeneratedInfiniOpsTest, StridedMaskViews) {
+    auto rt = runtime();
+    auto g = make_ref<GraphObj>(rt);
+    auto x = g->addTensor({2, 3}, DataType::Bool);
+    x->setInput();
+    auto t = g->addOp<TransposeObj>(x, nullptr, Shape{1, 0})->getOutput();
+    auto e = g->addOp<ExpandObj>(t, nullptr, Shape{2, 3, 2})->getOutput();
+    auto y =
+        g->addOp<SliceObj>(e, nullptr, Shape{0}, Shape{3}, Shape{1}, Shape{2})
+            ->getOutput();
+    g->dataMalloc();
+    const uint8_t mask[] = {1, 0, 1, 0, 1, 1};
+    x->copyin(mask, sizeof(mask));
+    rt->run(g);
+    vector<uint8_t> result(y->getBytes());
+    y->copyout(result.data(), result.size());
+    EXPECT_EQ(result, (vector<uint8_t>{1, 0, 1, 1, 1, 0, 1, 1}));
 }
 TEST(GeneratedInfiniOpsTest, GenericNodeClonePreservesBindings) {
     auto rt = runtime();
@@ -154,6 +177,32 @@ TEST(GeneratedInfiniOpsTest, RopeReadsPositionsAfterProducerOnEveryRun) {
     }
 }
 #if INFINITENSOR_TEST_HAS_ATEN
+TEST(GeneratedInfiniOpsTest, CpuConvolutionAcrossSpatialRanks) {
+    auto rt = runtime();
+    if (rt->getInfiniDevice().type() != ::infini::rt::Device::Type::kCpu)
+        GTEST_SKIP() << "ATen CPU convolution";
+    for (int rank : {4, 5}) {
+        auto g = make_ref<GraphObj>(rt);
+        Shape shape(rank, 2);
+        shape[0] = shape[1] = 1;
+        auto w = g->addTensor(shape, DataType::Float32);
+        shape.back() = 3;
+        auto x = g->addTensor(shape, DataType::Float32);
+        w->setWeight();
+        x->setInput();
+        auto y = rank == 4
+                     ? g->addOp<ConvObj>(x, w, nullptr, 0, 0)->getOutput()
+                     : g->addOp<Conv3dObj>(x, w, nullptr, 0, 0, 0)->getOutput();
+        g->dataMalloc();
+        w->copyin(vector<float>(w->size(), 1));
+        vector<float> values(x->size());
+        std::iota(values.begin(), values.end(), 1.f);
+        x->copyin(values);
+        rt->run(g);
+        EXPECT_EQ(y->copyout<float>(), rank == 4 ? vector<float>({12, 16})
+                                                 : vector<float>({48, 56}));
+    }
+}
 TEST(GeneratedInfiniOpsTest, LogBasesAndSpatialViews) {
     auto rt = runtime();
     auto g = make_ref<GraphObj>(rt);

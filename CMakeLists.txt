@@ -333,7 +333,8 @@ if(USE_INFINIOPS_KERNELS)
   if(NOT _infiniops_generation_result EQUAL 0)
     message(FATAL_ERROR "Unable to generate bindings from the installed InfiniOps SDK")
   endif()
-  file(GLOB _infiniops_declarations CONFIGURE_DEPENDS "${INFINIOPS_INCLUDE_DIR}/base/*.h")
+  file(GLOB _infiniops_declarations CONFIGURE_DEPENDS
+    "${INFINIOPS_INCLUDE_DIR}/base/*.h" "${INFINIOPS_ROOT}/torch_ops_metadata.json")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${_infiniops_sdk}" ${_infiniops_declarations} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/generate_infiniops_bindings.py")
   list(APPEND SRC src/core/infini_runtime.cc ${SRC_INFINIOPS_KERNELS} "${_infiniops_bindings}")

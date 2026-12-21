@@ -107,31 +107,53 @@ def discover(header):
 
 
 def tensor_roles(header, content):
-    # Factory Call erases mutability (all arguments are const references).
-    # The SDK's public operator() declarations retain it. Match by signature,
-    # leaving unrecognized signatures available only to explicit IR lowering.
+    # Some SDKs ship ATen output schemas. Do not conflate overloads with
+    # different argument lists or conflicting access modes.
+    include = Path(header).parent.parent
+    metadata = include.parent / "torch_ops_metadata.json"
+    schemas = {}
+    if metadata.is_file():
+        for op in json.loads(metadata.read_text(encoding="utf-8"))["ops"]:
+            params = op["params"]
+            key = op["name"], tuple(p["name"] for p in params)
+            schemas.setdefault(key, set()).add(tuple(
+                "Output" if p["is_out"] else
+                "InPlace" if "!" in p["type"] else "Input" for p in params))
+
+    # Factory Call erases constness. Match the qualified operator() declaration
+    # and its full signature, including when the native SDK has no metadata.
     roles = {}
     for path in re.findall(r'#include "([a-zA-Z0-9_/]+\.h)"', content):
         if not path.startswith("base/"):
             continue
-        source = (Path(header).parent.parent / path).read_text(encoding="utf-8")
+        source = (include / path).read_text(encoding="utf-8")
+        namespace = re.search(r"\bnamespace\s+infini::ops((?:::\w+)*)\s*\{", source)
         owner = re.search(r"\bpublic\s+Operator<([\w:]+)>", source)
-        if not owner:
+        if not namespace or not owner:
             continue
+        name = (namespace[1] + "::" + owner[1]).removeprefix("::")
         for args in re.findall(r"\bvoid\s+operator\(\)\s*\(([^()]*)\)\s*const", source):
             params = [p.split("=")[0].strip() for p in split_parameters(args)]
             fields = [re.fullmatch(r"(.+?)\s+(\w+)", p, re.S) for p in params]
             if not all(fields):
                 continue
             signature = tuple((m[2], normalize_type(m[1])) for m in fields)
-            # The SDK uses out (y for Gemm) followed by any additional
-            # outputs. Optional input tensors may also be passed by value.
-            start = next((i for i, (name, _) in enumerate(signature)
-                          if name in ("out", "y") and not re.search(r"\bconst\b", fields[i][1])), None)
-            roles[owner[1], signature] = [
-                "Input" if re.search(r"\bconst\b", m[1]) else
-                "InPlace" if start is None else
-                "Output" if i >= start else "Input" for i, m in enumerate(fields)]
+            candidates = schemas.get((Path(path).stem, tuple(m[2] for m in fields)))
+            if candidates:
+                if len(candidates) == 1:
+                    roles[name, signature] = next(iter(candidates))
+                continue
+            # Only recognize unambiguous output layouts. Mutable arguments
+            # before out (e.g. KV caches) are never read-only inputs.
+            mutable = tuple(m[2] for m in fields if re.search(r"\bTensor\b", m[1])
+                            and not re.search(r"\bconst\b", m[1]))
+            outputs = mutable in (("out",), ("values", "indices"), ("out", "indices"),
+                                  ("out", "save_mean", "save_invstd"))
+            if name == "Gemm" and mutable == ("y",):
+                outputs = True
+            roles[name, signature] = [
+                "Input" if m[2] not in mutable else
+                "Output" if outputs or m[2] == "out" else "InPlace" for m in fields]
     return roles
 
 
