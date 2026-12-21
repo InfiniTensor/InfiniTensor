@@ -12,6 +12,15 @@ class TestInfiniOpsBindings(unittest.TestCase):
     def handler(self):
         return backend.GraphHandler(backend.InfiniRuntime(backend.default_infini_device(), 0))
 
+    def require_operators(self, *names):
+        # The ATen test configuration requires the full set exercised below.
+        if backend.has_infini_aten_kernels:
+            return
+        schemas = json.loads(backend.infini_operator_schemas())
+        missing = [name for name in names if name not in schemas]
+        if missing:
+            self.skipTest(f"Native InfiniOps SDK does not export {', '.join(missing)}")
+
     def test_schema_exposes_sdk_parameters(self):
         schemas = json.loads(backend.infini_operator_schemas())
         self.assertIn("Add", schemas)
@@ -33,6 +42,7 @@ class TestInfiniOpsBindings(unittest.TestCase):
             np.testing.assert_array_equal(y.copyout_numpy(), [[i, i + 1, i + 2] for i in range(count)])
 
     def test_optional_dtype_accepts_onnx_code_and_canonical_name(self):
+        self.require_operators("Softmax")
         for dtype in (TensorProto.DOUBLE, "float64"):
             handler = self.handler()
             x = handler.tensor([1, 3], TensorProto.FLOAT)
@@ -67,9 +77,21 @@ class TestInfiniOpsBindings(unittest.TestCase):
             handler.run()
             np.testing.assert_allclose(y.copyout_numpy(), np.tile(np.arange(2, 6), (batch, 1)), atol=1e-6)
 
-    def test_legacy_unary_semantics(self):
+    def test_legacy_hard_sigmoid(self):
+        self.require_operators("Mul", "Add", "Clip")
+        self.check_unary("hardSigmoid", TensorProto.FLOAT, TensorProto.DOUBLE)
+
+    def test_legacy_silu(self):
+        self.require_operators("Silu")
+        self.check_unary("silu", TensorProto.FLOAT)
+
+    def test_legacy_gelu(self):
+        self.require_operators("Gelu")
+        self.check_unary("gelu", TensorProto.FLOAT)
+
+    def check_unary(self, name, *dtypes):
         values = np.array([[-8, -2, -.5, 0, .5, 2]], np.float32)
-        for name, dtype in (("hardSigmoid", TensorProto.FLOAT), ("hardSigmoid", TensorProto.DOUBLE), ("silu", TensorProto.FLOAT), ("gelu", TensorProto.FLOAT)):
+        for dtype in dtypes:
             values = values.astype(np.float64 if dtype == TensorProto.DOUBLE else np.float32)
             handler = self.handler()
             x = handler.tensor([1, 6], dtype)
@@ -88,6 +110,7 @@ class TestInfiniOpsBindings(unittest.TestCase):
             np.testing.assert_allclose(y.copyout_numpy(), expected, rtol=1e-12 if dtype == TensorProto.DOUBLE else 1e-5, atol=1e-12 if dtype == TensorProto.DOUBLE else 1e-6)
 
     def test_matmul_preserves_batch_axes_transpose_and_bias(self):
+        self.require_operators("Matmul", "Add")
         handler = self.handler()
         a = handler.tensor([2, 3, 2, 4], TensorProto.FLOAT)
         b = handler.tensor([1, 3, 5, 4], TensorProto.FLOAT)
