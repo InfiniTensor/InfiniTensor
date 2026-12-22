@@ -129,43 +129,49 @@ class TestInfiniOpsBindings(unittest.TestCase):
         handler.run()
         np.testing.assert_allclose(y.copyout_numpy(), av @ bv.swapaxes(-1, -2) + cv, rtol=1e-5, atol=1e-5)
 
-    def test_batch_norm_rejects_updates_to_running_statistics(self):
+    def test_batch_norm_inference_contract(self):
         self.require_operators("NativeBatchNorm")
-        for training, mean_len, var_len in (
-                (False, 1, 1), (True, 1, 1), (False, 0, 1),
-                (False, 1, 0), (False, 2, 1), (False, 1, 2)):
+
+        def prepare(training=False, **lengths):
             h = self.handler()
-            x = h.tensor([2, 1, 1, 1], TensorProto.FLOAT)
-            inputs = {"input": [x]}
-            for key, length in (("running_mean", mean_len), ("running_var", var_len)):
-                if length:
-                    inputs[key] = [h.tensor([length], TensorProto.FLOAT)]
-            for (t,) in inputs.values():
+            inputs = {"input": h.tensor([1, 3, 1, 1], TensorProto.FLOAT)}
+            for key in ("running_mean", "running_var", "weight", "bias"):
+                length = lengths.get(key, 3 if key.startswith("running_") else None)
+                if length is not None:
+                    inputs[key] = h.tensor([length], TensorProto.FLOAT)
+            for t in inputs.values():
                 t.set_input()
-            y = h.tensor([2, 1, 1, 1], TensorProto.FLOAT)
+            y = h.tensor([1, 3, 1, 1], TensorProto.FLOAT)
             y.set_output()
+            saved = {key: [h.tensor([lengths.get(key, 0)], TensorProto.FLOAT)]
+                     for key in ("save_mean", "save_invstd")}
             h.infini_op(
-                "NativeBatchNorm", inputs,
-                {"out": [y], "save_mean": [h.tensor([1], TensorProto.FLOAT)],
-                 "save_invstd": [h.tensor([1], TensorProto.FLOAT)]},
+                "NativeBatchNorm", {k: [v] for k, v in inputs.items()}, {"out": [y], **saved},
                 {"training": training, "momentum": 0.1, "eps": 1e-5})
             h.data_malloc()
-            if mean_len != 1 or var_len != 1:
-                with self.assertRaisesRegex(RuntimeError, "running_mean and running_var"):
+            return h, inputs, y
+
+        for affine in (False, True):
+            h, inputs, y = prepare(**({"weight": 3, "bias": 3} if affine else {}))
+            inputs["input"].copyin_float([3, 7, 5])
+            inputs["running_mean"].copyin_float([1] * 3)
+            inputs["running_var"].copyin_float([4] * 3)
+            if affine:
+                inputs["weight"].copyin_float([2, 1, 2])
+                inputs["bias"].copyin_float([0, -1, 1])
+            h.run()
+            expected = [2, 2, 5] if affine else [1, 3, 2]
+            np.testing.assert_allclose(y.copyout_numpy().ravel(), expected, rtol=1e-5)
+            np.testing.assert_array_equal(inputs["running_mean"].copyout_numpy(), [1] * 3)
+            np.testing.assert_array_equal(inputs["running_var"].copyout_numpy(), [4] * 3)
+
+        for key, length in (("training", True), ("running_mean", None), ("running_var", None),
+                            ("running_mean", 1), ("running_var", 1), ("weight", 1), ("bias", 1),
+                            ("save_mean", 3), ("save_invstd", 3)):
+            with self.subTest(key=key, length=length):
+                h, _, _ = prepare(**{key: length})
+                with self.assertRaisesRegex(RuntimeError, key):
                     h.run()
-                continue
-            mean, var = inputs["running_mean"][0], inputs["running_var"][0]
-            x.copyin_float([3, 7])
-            mean.copyin_float([1])
-            var.copyin_float([4])
-            if training:
-                with self.assertRaisesRegex(RuntimeError, "training=false"):
-                    h.run()
-            else:
-                h.run()
-                np.testing.assert_allclose(y.copyout_numpy().ravel(), [1, 3], rtol=1e-5)
-            np.testing.assert_array_equal(mean.copyout_numpy(), [1])
-            np.testing.assert_array_equal(var.copyout_numpy(), [4])
 
     def test_invalid_attributes_fail_before_execution(self):
         for attributes in ({"dim": True}, {"dim": 2**64 - 1}, {"dim": [2**64 - 1]}, {"dim": 0, "extra": 1}):

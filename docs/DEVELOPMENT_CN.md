@@ -14,9 +14,9 @@
 
 InfiniTensor 从已安装 InfiniOps SDK 的公开工厂和算子声明生成绑定和 schema。输出文件位于构建目录的 `generated/infiniops_bindings.cc` 与 `generated/infiniops_bindings.json`。清单记录参数角色、已支持签名及不支持的参数类型。使用 `infini_op()` 时，输入、输出和属性必须与 schema 中的 `role` 一致。原地读写或角色不明确的参数需要显式 lowering。
 
-生成器优先使用 SDK 安装目录中的 `torch_ops_metadata.json` 确定参数角色。未提供元数据时，按完整命名空间和签名匹配公开声明，仅接受已知的输出布局。通用接口只支持推理。调用 `NativeBatchNorm` 需要指定 `training=false`。调用 `FlashAttnWithKvcache` 可以读取已有的 `k_cache` 和 `v_cache`，必须省略用于追加缓存的 `k` 和 `v`。
+生成器优先使用 SDK 安装目录中的 `torch_ops_metadata.json` 确定参数角色。未提供元数据时，按完整命名空间和签名匹配公开声明，仅接受已知的输出布局。通用接口只支持推理。调用 `NativeBatchNorm` 需要指定 `training=false`，提供形状为 `[C]` 的 `running_mean` 和 `running_var`，可选的 `weight` 和 `bias` 也必须为 `[C]`。推理不写入 `save_mean` 和 `save_invstd`，这两个输出应声明为空张量 `[0]`。调用 `FlashAttnWithKvcache` 可以读取已有的 `k_cache` 和 `v_cache`，必须省略用于追加缓存的 `k` 和 `v`。
 
-ATen CPU 使用 `ThnnConv2d` 和 `SlowConv3d` 执行二维和三维卷积。分组卷积按批次和通道组分别执行，空洞卷积使用 `Cast` 将权重写入补零后的临时卷积核。组数多时会增加调用次数，膨胀率大时会增加临时内存。其他设备仍使用 SDK 的 `Convolution`。
+ATen CPU 使用 `ThnnConv2d` 和 `SlowConv3d` 执行二维和三维卷积。分组卷积按批次和通道组分别执行。空洞卷积通过带步长的张量视图和 `Cast` 提取输入，避免未采样位置的 NaN 或 Inf 影响结果。步长是膨胀率的整数倍时可共用采样点，否则按窗口展开对应轴，需要额外的临时内存。其他设备仍使用 SDK 的 `Convolution`。
 
 扩展时按职责选择入口：
 

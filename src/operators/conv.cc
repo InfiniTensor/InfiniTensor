@@ -37,8 +37,24 @@ string ConvBaseObj::toString() const {
 }
 
 vector<int> ConvBaseObj::getWorkloadVector() const {
-    return {type.underlying(),      n, c, h, w, f, r, s, ph, pw, sh, sw, dh, dw,
-            enum_to_underlying(act)};
+    vector<int> ret{type.underlying(),
+                    n,
+                    c,
+                    h,
+                    w,
+                    f,
+                    r,
+                    s,
+                    ph,
+                    pw,
+                    sh,
+                    sw,
+                    dh,
+                    dw,
+                    enum_to_underlying(act),
+                    getNumGroups()};
+    ret.insert(ret.end(), extraPadding.begin(), extraPadding.end());
+    return ret;
 }
 
 vector<int> Conv3dObj::getWorkloadVector() const {

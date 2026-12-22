@@ -13,6 +13,7 @@
 #include "test.h"
 #include "test_infini_aten.h"
 #include <cmath>
+#include <limits>
 #include <map>
 #include <numeric>
 
@@ -207,6 +208,12 @@ TEST(GeneratedInfiniOpsTest, CpuConvolutionAcrossSpatialRanks) {
             w->copyin(vector<float>(w->size(), 1));
             vector<float> values(x->size());
             std::iota(values.begin(), values.end(), 1.f);
+            // Odd columns are never sampled at stride = dilation = 2.
+            if (dilation == 2)
+                for (size_t i = 1; i < values.size(); i += 2)
+                    values[i] = i % 4 == 1
+                                    ? std::numeric_limits<float>::quiet_NaN()
+                                    : std::numeric_limits<float>::infinity();
             x->copyin(values);
             rt->run(g);
             if (groups == 1)

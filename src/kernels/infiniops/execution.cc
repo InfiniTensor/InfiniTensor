@@ -135,13 +135,23 @@ Step Registry::prepare(const std::string &name, const NamedValues &values,
         const auto *input = tensor("input");
         IT_ASSERT(input && input->shape().size() >= 2,
                   "NativeBatchNorm requires a channel dimension");
-        for (const auto *key : {"running_mean", "running_var"}) {
-            const auto *stat = tensor(key);
-            IT_ASSERT(stat && stat->shape().size() == 1 &&
-                          stat->size(0) == input->size(1),
-                      "NativeBatchNorm requires running_mean and running_var "
-                      "of shape [C]");
-        }
+        const auto isVector = [&](const char *key, size_t length) {
+            const auto *t = tensor(key);
+            return t && t->shape().size() == 1 && t->size(0) == length;
+        };
+        const auto channels = input->size(1);
+        IT_ASSERT(isVector("running_mean", channels) &&
+                      isVector("running_var", channels),
+                  "NativeBatchNorm requires running_mean and running_var "
+                  "of shape [C]");
+        for (const auto *key : {"weight", "bias"})
+            IT_ASSERT(!values.count(key) || isVector(key, channels),
+                      "NativeBatchNorm expects shape [C] for " +
+                          std::string(key));
+        // Inference never writes the SDK's required saved statistics.
+        IT_ASSERT(isVector("save_mean", 0) && isVector("save_invstd", 0),
+                  "NativeBatchNorm inference requires empty save_mean and "
+                  "save_invstd of shape [0]");
     }
     if (name == "FlashAttnWithKvcache")
         IT_ASSERT(!values.count("k") && !values.count("v"),

@@ -263,6 +263,8 @@ if(USE_INFINIOPS_KERNELS)
   unset(INFINITENSOR_INFINIRT_GRAPH_API_COMPILES CACHE)
   check_cxx_source_compiles([[
     #include <infini/rt.h>
+    // Device headers may already declare Graph or GraphExec globally.
+    namespace infinitensor_probe {
     using Graph = ::infini::rt::runtime::Graph;
     using GraphExec = ::infini::rt::runtime::GraphExec;
     using CaptureMode = ::infini::rt::runtime::StreamCaptureMode;
@@ -270,6 +272,7 @@ if(USE_INFINIOPS_KERNELS)
     using EndCapture = decltype(&::infini::rt::runtime::StreamEndCapture);
     using Instantiate = decltype(&::infini::rt::runtime::GraphInstantiate);
     using Launch = decltype(&::infini::rt::runtime::GraphLaunch);
+    }
     int main() { return 0; }
   ]] INFINITENSOR_INFINIRT_GRAPH_API_COMPILES)
   set(CMAKE_REQUIRED_INCLUDES "${_INFINITENSOR_REQUIRED_INCLUDES}")
