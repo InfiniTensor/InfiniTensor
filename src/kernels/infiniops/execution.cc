@@ -117,6 +117,19 @@ Step Registry::prepare(const std::string &name, const Values &values,
 }
 Step Registry::prepare(const std::string &name, const NamedValues &values,
                        const WorkspaceAllocator &allocate) const {
+    // The named graph API has no write edges for inputs. These SDK calls
+    // change their access mode at runtime, even with an unchanged signature.
+    if (name == "NativeBatchNorm") {
+        const auto it = values.find("training");
+        const auto *training = it == values.end()
+                                   ? nullptr
+                                   : std::get_if<bool>(&it->second.second);
+        IT_ASSERT(training && !*training,
+                  "NativeBatchNorm requires training=false for inference");
+    }
+    if (name == "FlashAttnWithKvcache")
+        IT_ASSERT(!values.count("k") && !values.count("v"),
+                  "FlashAttnWithKvcache cannot update graph inputs");
     const auto found = operations.find(name);
     IT_ASSERT(found != operations.end(),
               "InfiniOps SDK does not export operator '" + name + "'");

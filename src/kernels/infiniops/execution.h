@@ -169,6 +169,7 @@ class Builder {
         if (!planning && temporaryBytes)
             plan.temporaryStorage = this->allocate(temporaryBytes);
     }
+    bool isPlanning() const { return planning; }
     // Helpers live through one IR node, including all its lowered steps.
     // Nodes and their kernels execute in order on the same runtime stream.
     void beginNode() {

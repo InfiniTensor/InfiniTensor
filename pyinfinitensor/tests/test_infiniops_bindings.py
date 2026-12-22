@@ -129,6 +129,34 @@ class TestInfiniOpsBindings(unittest.TestCase):
         handler.run()
         np.testing.assert_allclose(y.copyout_numpy(), av @ bv.swapaxes(-1, -2) + cv, rtol=1e-5, atol=1e-5)
 
+    def test_batch_norm_rejects_updates_to_running_statistics(self):
+        self.require_operators("NativeBatchNorm")
+        for training in (False, True):
+            h = self.handler()
+            x = h.tensor([2, 1, 1, 1], TensorProto.FLOAT)
+            mean, var = [h.tensor([1], TensorProto.FLOAT) for _ in range(2)]
+            for t in (x, mean, var):
+                t.set_input()
+            y = h.tensor([2, 1, 1, 1], TensorProto.FLOAT)
+            y.set_output()
+            h.infini_op(
+                "NativeBatchNorm", {"input": [x], "running_mean": [mean], "running_var": [var]},
+                {"out": [y], "save_mean": [h.tensor([1], TensorProto.FLOAT)],
+                 "save_invstd": [h.tensor([1], TensorProto.FLOAT)]},
+                {"training": training, "momentum": 0.1, "eps": 1e-5})
+            h.data_malloc()
+            x.copyin_float([3, 7])
+            mean.copyin_float([1])
+            var.copyin_float([4])
+            if training:
+                with self.assertRaisesRegex(RuntimeError, "training=false"):
+                    h.run()
+            else:
+                h.run()
+                np.testing.assert_allclose(y.copyout_numpy().ravel(), [1, 3], rtol=1e-5)
+            np.testing.assert_array_equal(mean.copyout_numpy(), [1])
+            np.testing.assert_array_equal(var.copyout_numpy(), [4])
+
     def test_invalid_attributes_fail_before_execution(self):
         for attributes in ({"dim": True}, {"dim": 2**64 - 1}, {"dim": [2**64 - 1]}, {"dim": 0, "extra": 1}):
             handler = self.handler()

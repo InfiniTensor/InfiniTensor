@@ -218,6 +218,7 @@ TEST_F(InfiniCopyGraphIntegrationTest, ComputeReshapeComputeOrdering) {
     const bool captureSafe =
         std::all_of(prepared->plan.steps.begin(), prepared->plan.steps.end(),
                     [](const auto &step) { return step.captureSafe; });
+    RecordProperty("execution", captureSafe ? "graph_replay" : "ordinary");
     // Native NVIDIA Add is capture-safe. Never let fallback mask a regression.
     if (runtime->getInfiniDevice().type() ==
         ::infini::rt::Device::Type::kNvidia) {

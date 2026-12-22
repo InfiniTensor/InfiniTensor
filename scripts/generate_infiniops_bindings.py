@@ -138,19 +138,27 @@ def tensor_roles(header, content):
             if not all(fields):
                 continue
             signature = tuple((m[2], normalize_type(m[1])) for m in fields)
+            # The graph API only exposes read-only attention. Named dispatch
+            # rejects K/V appends before creating the SDK operator.
+            if name == "FlashAttnWithKvcache":
+                roles[name, signature] = [
+                    "Output" if m[2] in ("out", "softmax_lse") else
+                    "Input" if m[2] in ("k_cache", "v_cache") or re.search(r"\bconst\b", m[1])
+                    else "Unknown" for m in fields]
+                continue
             candidates = schemas.get((Path(path).stem, tuple(m[2] for m in fields)))
             if candidates:
                 if len(candidates) == 1:
                     roles[name, signature] = next(iter(candidates))
                 continue
-            # Only recognize unambiguous output layouts. Mutable arguments
-            # before out (e.g. KV caches) are never read-only inputs.
+            # Only recognize unambiguous output layouts. Unclassified
+            # mutable tensors must not be passed as read-only inputs.
             mutable = tuple(m[2] for m in fields if re.search(r"\bTensor\b", m[1])
                             and not re.search(r"\bconst\b", m[1]))
             outputs = mutable in (("out",), ("values", "indices"), ("out", "indices"),
                                   ("out", "save_mean", "save_invstd"))
-            if name == "Gemm" and mutable == ("y",):
-                outputs = True
+            outputs |= mutable == {"Gemm": ("y",), "Max": ("max", "max_values"),
+                                   "Min": ("min", "min_indices")}.get(name)
             roles[name, signature] = [
                 "Input" if m[2] not in mutable else
                 "Output" if outputs or m[2] == "out" else "InPlace" for m in fields]

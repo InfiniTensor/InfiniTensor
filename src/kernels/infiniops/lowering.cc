@@ -29,10 +29,12 @@ TensorView temporary(Builder &builder, const RuntimeObj *runtime,
     size_t count = 1;
     ::infini::rt::TensorView::Shape dims;
     for (auto dim : shape) {
-        IT_ASSERT(dim >= 0);
+        IT_ASSERT(dim >= 0 &&
+                  (!dim || count <= std::numeric_limits<size_t>::max() / dim));
         dims.push_back(dim);
         count *= dim;
     }
+    IT_ASSERT(count <= std::numeric_limits<size_t>::max() / dtype.getSize());
     auto allocation = builder.temporary(count * dtype.getSize());
     return makeInfiniOpsTensor(allocation.get(), dims,
                                toInfiniOpsDataType(dtype), runtime);
@@ -87,6 +89,72 @@ void materialize(Builder &builder, TensorView src, TensorView dst) {
         builder.emit("Copy", storageView(src), false, storageView(dst));
     else
         builder.emit("Cast", storageView(src), storageView(dst));
+}
+// The CPU SDK exposes ungrouped, unit-dilation convolutions. Split contiguous
+// channel groups and scatter the taps into a zero-filled kernel when needed.
+void cpuConvolution(Builder &builder, const RuntimeObj *runtime,
+                    const Operator &node, const char *name, int groups,
+                    const std::vector<int64_t> &stride,
+                    const std::vector<int64_t> &pad,
+                    const std::vector<int64_t> &dilation) {
+    const auto x = node->getInputs(0), w = node->getInputs(1),
+               y = node->getOutput();
+    const auto dtype = w->getDType();
+    IT_ASSERT(dtype == x->getDType() && dtype == y->getDType());
+    auto dims = w->getDims();
+    IT_ASSERT(groups > 0 && dims[0] % groups == 0);
+    const auto weights = [&] {
+        if (std::all_of(dilation.begin(), dilation.end(),
+                        [](int64_t d) { return d == 1; }))
+            return view(w, runtime);
+        for (size_t i = 0; i < dilation.size(); ++i) {
+            const auto extent = (dims[i + 2] - 1) * dilation[i] + 1;
+            IT_ASSERT(extent > 0 && extent <= std::numeric_limits<int>::max());
+            dims[i + 2] = extent;
+        }
+        auto expanded = temporary(builder, runtime, dims, dtype);
+        if (builder.isPlanning())
+            return expanded;
+        auto ptr = expanded.data();
+        const auto bytes = expanded.numel() * dtype.getSize();
+        builder.plan.steps.push_back(
+            {[ptr, bytes](const Handle &) { std::memset(ptr, 0, bytes); },
+             false, "Zero"});
+        TensorView::Strides steps(expanded.strides().begin(),
+                                  expanded.strides().end());
+        for (size_t i = 0; i < dilation.size(); ++i)
+            steps[i + 2] *= dilation[i];
+        builder.emit("Cast", view(w, runtime),
+                     TensorView{ptr, view(w, runtime).shape(), expanded.dtype(),
+                                expanded.device(), steps});
+        return expanded;
+    }();
+    if (builder.isPlanning())
+        return;
+    const std::vector<int64_t> kernel(dims.begin() + 2, dims.end());
+    const auto emit = [&](TensorView input, TensorView weight, TensorView out) {
+        builder.emit(name, input, weight, std::optional<TensorView>{}, kernel,
+                     stride, pad, out);
+    };
+    if (groups == 1)
+        return emit(view(x, runtime), weights, view(y, runtime));
+    const auto block = [&](TensorView t, size_t i, bool filter) {
+        TensorView::Shape shape(t.shape().begin(), t.shape().end());
+        const auto batches = filter ? 1 : shape[0];
+        if (!filter)
+            shape[0] = 1;
+        shape[filter ? 0 : 1] /= groups;
+        const auto bytes = t.numel() / batches / groups * dtype.getSize();
+        return TensorView{static_cast<uint8_t *>(t.data()) + i * bytes, shape,
+                          t.dtype(), t.device()};
+    };
+    const auto input = view(x, runtime), output = view(y, runtime);
+    for (size_t n = 0; n < input.size(0); ++n)
+        for (int g = 0; g < groups; ++g) {
+            const size_t i = n * groups + g;
+            emit(block(input, i, false), block(weights, g, true),
+                 block(output, i, false));
+        }
 }
 Value jsonValue(const nlohmann::json &value) {
     if (value.is_null())
@@ -307,13 +375,9 @@ bool lower(const Operator &node, const RuntimeObj *runtime, Builder &builder) {
         // The default ATen CPU SDK exports rank-specific convolutions.
         const auto cpuOp = type == OpType::Conv ? "ThnnConv2d" : "SlowConv3d";
         if (input(0).device().type() == ::infini::rt::Device::Type::kCpu &&
-            Registry::instance().contains(cpuOp) && groups == 1 &&
-            std::all_of(dilation.begin(), dilation.end(),
-                        [](int64_t d) { return d == 1; })) {
-            const auto &dims = node->getInputs(1)->getDims();
-            builder.emit(cpuOp, input(0), input(1), std::optional<TensorView>{},
-                         std::vector<int64_t>(dims.begin() + 2, dims.end()),
-                         stride, pad, output());
+            Registry::instance().contains(cpuOp)) {
+            cpuConvolution(builder, runtime, node, cpuOp, groups, stride, pad,
+                           dilation);
         } else {
             builder.emit("Convolution", input(0), input(1),
                          std::optional<TensorView>{}, stride, pad, dilation,

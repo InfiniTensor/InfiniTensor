@@ -116,9 +116,10 @@ TEST(GeneratedInfiniOpsTest, ExplicitShapesFollowIntermediateInputs) {
 }
 TEST(GeneratedInfiniOpsTest, RopeReadsPositionsAfterProducerOnEveryRun) {
 #if !INFINITENSOR_TEST_HAS_ATEN
-    if (::infini::rt::runtime_device_type() !=
-        ::infini::rt::Device::Type::kNvidia)
-        GTEST_SKIP() << "Requires native NVIDIA or the ATen provider";
+    const auto device = ::infini::rt::runtime_device_type();
+    if (device != ::infini::rt::Device::Type::kNvidia &&
+        device != ::infini::rt::Device::Type::kCambricon)
+        GTEST_SKIP() << "Requires native NVIDIA, Cambricon or ATen";
 #endif
     auto rt = runtime();
     for (auto positionType : {DataType::Int64, DataType::Int32}) {
@@ -182,25 +183,41 @@ TEST(GeneratedInfiniOpsTest, CpuConvolutionAcrossSpatialRanks) {
     if (rt->getInfiniDevice().type() != ::infini::rt::Device::Type::kCpu)
         GTEST_SKIP() << "ATen CPU convolution";
     for (int rank : {4, 5}) {
-        auto g = make_ref<GraphObj>(rt);
-        Shape shape(rank, 2);
-        shape[0] = shape[1] = 1;
-        auto w = g->addTensor(shape, DataType::Float32);
-        shape.back() = 3;
-        auto x = g->addTensor(shape, DataType::Float32);
-        w->setWeight();
-        x->setInput();
-        auto y = rank == 4
-                     ? g->addOp<ConvObj>(x, w, nullptr, 0, 0)->getOutput()
-                     : g->addOp<Conv3dObj>(x, w, nullptr, 0, 0, 0)->getOutput();
-        g->dataMalloc();
-        w->copyin(vector<float>(w->size(), 1));
-        vector<float> values(x->size());
-        std::iota(values.begin(), values.end(), 1.f);
-        x->copyin(values);
-        rt->run(g);
-        EXPECT_EQ(y->copyout<float>(), rank == 4 ? vector<float>({12, 16})
-                                                 : vector<float>({48, 56}));
+        for (int groups : {1, 2}) {
+            auto g = make_ref<GraphObj>(rt);
+            Shape shape(rank, 2);
+            shape[0] = groups;
+            shape[1] = 1;
+            auto w = g->addTensor(shape, DataType::Float32);
+            shape[0] = 1;
+            shape[1] = groups;
+            const int dilation = groups == 1 ? 1 : 2;
+            shape.back() = dilation == 1 ? 3 : 6;
+            auto x = g->addTensor(shape, DataType::Float32);
+            w->setWeight();
+            x->setInput();
+            auto y = rank == 4
+                         ? g->addOp<ConvObj>(x, w, nullptr, 0, 0, 1, dilation,
+                                             1, dilation)
+                               ->getOutput()
+                         : g->addOp<Conv3dObj>(x, w, nullptr, 0, 0, 0, 1, 1,
+                                               dilation, 1, 1, dilation)
+                               ->getOutput();
+            g->dataMalloc();
+            w->copyin(vector<float>(w->size(), 1));
+            vector<float> values(x->size());
+            std::iota(values.begin(), values.end(), 1.f);
+            x->copyin(values);
+            rt->run(g);
+            if (groups == 1)
+                EXPECT_EQ(y->copyout<float>(), rank == 4
+                                                   ? vector<float>({12, 16})
+                                                   : vector<float>({48, 56}));
+            else
+                EXPECT_EQ(y->copyout<float>(),
+                          rank == 4 ? vector<float>({20, 28, 68, 76})
+                                    : vector<float>({88, 104, 280, 296}));
+        }
     }
 }
 TEST(GeneratedInfiniOpsTest, LogBasesAndSpatialViews) {

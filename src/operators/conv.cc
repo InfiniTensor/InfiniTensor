@@ -103,19 +103,12 @@ optional<vector<Shape>> ConvObj::inferShape(const TensorVec &inputs) {
     // For NCHW+FCRS layout, C of input is divisable by C of weight
     IT_ASSERT(input->getDims()[1] % weight->getDims()[1] == 0);
     // Set padding size
-    if (padding == PaddingMode::Other) {
-        oh = (h - (r - sh) * dh + ph * 2) / sh;
-        ow = (w - (s - sw) * dw + pw * 2) / sw;
-    } else if (padding == PaddingMode::Same) {
+    if (padding == PaddingMode::Same) {
         oh = h / sh;
         ow = w / sw;
-        // ph = (h - oh * sh + (r - sh) * dh) / 2;
-        // pw = (w - ow * sw + (s - sw) * dw) / 2;
-    } else if (padding == PaddingMode::Valid) {
-        int ph = 0;
-        int pw = 0;
-        oh = (h - (r - sh) * dh + ph * 2) / sh;
-        ow = (w - (s - sw) * dw + pw * 2) / sw;
+    } else {
+        oh = (h + 2 * ph - (r - 1) * dh - 1) / sh + 1;
+        ow = (w + 2 * pw - (s - 1) * dw - 1) / sw + 1;
     }
     return {{{on, oc, oh, ow}}};
 }
@@ -208,21 +201,14 @@ optional<vector<Shape>> Conv3dObj::inferShape(const TensorVec &inputs) {
     // For NCDHW+FCQRS layout, C of input is divisable by C of weight.
     IT_ASSERT(input->getDims()[1] % weight->getDims()[1] == 0);
     // Set padding size.
-    if (padding == PaddingMode::Other) {
-        od = (d - (q - sd) * dd + pd * 2) / sd;
-        oh = (h - (r - sh) * dh + ph * 2) / sh;
-        ow = (w - (s - sw) * dw + pw * 2) / sw;
-    } else if (padding == PaddingMode::Same) {
+    if (padding == PaddingMode::Same) {
         od = d / sd;
         oh = h / sh;
         ow = w / sw;
-    } else if (padding == PaddingMode::Valid) {
-        int pd = 0;
-        int ph = 0;
-        int pw = 0;
-        od = (d - (q - sd) * dd + pd * 2) / sd;
-        oh = (h - (r - sh) * dh + ph * 2) / sh;
-        ow = (w - (s - sw) * dw + pw * 2) / sw;
+    } else {
+        od = (d + 2 * pd - (q - 1) * dd - 1) / sd + 1;
+        oh = (h + 2 * ph - (r - 1) * dh - 1) / sh + 1;
+        ow = (w + 2 * pw - (s - 1) * dw - 1) / sw + 1;
     }
     return {{{on, oc, od, oh, ow}}};
 }
