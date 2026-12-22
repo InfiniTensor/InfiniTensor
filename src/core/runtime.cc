@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <unordered_map>
+#include <unordered_set>
 namespace infini {
 void CpuRuntimeObj::run(const Graph &graph, bool tune, bool profiling) const {
     IT_ASSERT(graph != nullptr, "Cannot run a null graph");
@@ -63,6 +65,79 @@ void CpuRuntimeObj::run(const Graph &graph, bool tune, bool profiling) const {
         printProfilingData(totalTime, opTime, opCnt);
 }
 
+namespace {
+// Include cached producers of cold nodes, but leave unrelated branches alone.
+Graph profilingGraph(const Graph &graph) {
+    auto probe = make_ref<GraphObj>(graph->getRuntime());
+    auto &perf = PerfEngine::getInstance();
+    OpVec pending;
+    for (const auto &op : graph->getOperators()) {
+        KernelAttrs attrs{ExecutionProvider::Infini,
+                          op->getOpType().underlying()};
+        if (!perf.getPerfData({attrs, op->getOpPerfKey()}))
+            pending.push_back(op);
+    }
+    std::unordered_set<OperatorObj *> needed;
+    while (!pending.empty()) {
+        auto op = pending.back();
+        pending.pop_back();
+        if (needed.insert(op.get()).second)
+            for (auto &pred : op->getPredecessors())
+                pending.push_back(pred);
+    }
+
+    std::unordered_map<TensorObj *, Tensor> copies;
+    const auto clone = [&](const TensorVec &tensors) {
+        TensorVec result;
+        for (const auto &t : tensors) {
+            auto &tmp = copies[t.get()];
+            if (!tmp) {
+                tmp = t->clone();
+                // Only alias initialized, read-only leaf weights. Generic
+                // providers can mutate their inputs and need private storage.
+                if (t->isWeight() && !t->getSource() && t->hasData() &&
+                    t->getDataBlob()->getBytes() >= t->getBytes()) {
+                    const auto users = t->getTargets();
+                    if (std::none_of(
+                            users.begin(), users.end(), [](const auto &op) {
+                                return op->getOpType() == OpType::InfiniOp;
+                            }))
+                        tmp->setDataBlob(t->getDataBlob());
+                }
+                if (!tmp->hasData())
+                    probe->addTensor(tmp);
+            }
+            result.push_back(tmp);
+        }
+        return result;
+    };
+    for (const auto &op : graph->getOperators())
+        if (needed.count(op.get()))
+            probe->cloneOperator(op, clone(op->getInputs()),
+                                 clone(op->getOutputs()));
+    // Reuse the graph allocator's topological sort and lifetime planning.
+    probe->dataMalloc();
+    for (const auto &[original, tmp] : copies) {
+        if (tmp->getDataBlob() == original->getDataBlob()) {
+            // Register borrowed storage after the allocator planned owned
+            // buffers.
+            probe->addTensor(tmp);
+            continue;
+        }
+        if (tmp->getSource())
+            continue;
+        if (original->hasData() &&
+            original->getDataBlob()->getBytes() >= original->getBytes())
+            tmp->copyData(original);
+        else
+            tmp->setData([](void *data, size_t n, DataType dtype) {
+                std::memset(data, 0, n * dtype.getSize());
+            });
+    }
+    return probe;
+}
+} // namespace
+
 double RuntimeObj::getPerfTime(const Graph &graph, bool profiling) const {
     IT_ASSERT(graph != nullptr, "Cannot profile a null graph");
     const auto &kernelRegistry = KernelRegistry::getInstance();
@@ -74,13 +149,18 @@ double RuntimeObj::getPerfTime(const Graph &graph, bool profiling) const {
 
     for (auto &op : graph->getOperators()) {
         auto kernelAttrs = KernelAttrs{provider, op->getOpType().underlying()};
-        Kernel *kernel = kernelRegistry.getKernel(kernelAttrs);
         auto perfKey = PerfEngine::Key{kernelAttrs, op->getOpPerfKey()};
         auto perfData = perfEngine.getPerfData(perfKey);
 
+        if (!perfData && isInfini()) {
+            run(profilingGraph(graph), true);
+            perfData = perfEngine.getPerfData(perfKey);
+            IT_ASSERT(perfData, "Prepared execution did not record node time");
+        }
         PerfRecord record;
         // Tune the kernel if there is no record
         if (!perfData) {
+            Kernel *kernel = kernelRegistry.getKernel(kernelAttrs);
             // TODO: should tenosrs automatically allocate when access data?
             // allocate memory for empty tensors and release it after profiling
             TensorVec allocatedTensors;
