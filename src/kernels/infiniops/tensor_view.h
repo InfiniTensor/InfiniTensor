@@ -63,12 +63,8 @@ inline ::infini::ops::Tensor toInfiniOpsTensor(const Tensor &tensor,
 inline ::infini::ops::Tensor
 makeInfiniOpsTensor(void *data, const ::infini::rt::TensorView::Shape &shape,
                     const ::infini::rt::DataType &dtype,
-                    const RuntimeObj *context,
-                    const ::infini::rt::TensorView::Strides &strides = {}) {
-    const auto device = toInfiniOpsDevice(context);
-    return strides.empty()
-               ? ::infini::ops::Tensor{data, shape, dtype, device}
-               : ::infini::ops::Tensor{data, shape, dtype, device, strides};
+                    const RuntimeObj *context) {
+    return {data, shape, dtype, toInfiniOpsDevice(context)};
 }
 
 inline ::infini::ops::Tensor

@@ -218,6 +218,35 @@ TEST(GeneratedInfiniOpsTest, CpuConvolutionAcrossSpatialRanks) {
                           rank == 4 ? vector<float>({20, 28, 68, 76})
                                     : vector<float>({88, 104, 280, 296}));
         }
+        // SAME_UPPER with an effective 5-wide kernel needs pads (1, 2).
+        auto g = make_ref<GraphObj>(rt);
+        Shape dims(rank, 8), kernel(rank, 3), expected(rank, 4);
+        dims[0] = expected[0] = kernel[1] = 1;
+        dims[1] = expected[1] = kernel[0] = 2;
+        auto x = g->addTensor(dims, DataType::Float32);
+        auto w = g->addTensor(kernel, DataType::Float32);
+        x->setInput();
+        w->setWeight();
+        const auto same = ConvObj::PaddingMode::Same;
+        auto y = rank == 4 ? g->addOp<ConvObj>(x, w, nullptr, same, 2, 2, 2, 2)
+                                 ->getOutput()
+                           : g->addOp<Conv3dObj>(x, w, nullptr, same, 2, 2, 2,
+                                                 2, 2, 2)
+                                 ->getOutput();
+        ASSERT_EQ(y->getDims(), expected);
+        g->dataMalloc();
+        w->copyin(vector<float>(w->size(), 1));
+        vector<float> values(x->size());
+        for (size_t i = 0; i < values.size(); ++i)
+            values[i] = i % 8 + 1;
+        x->copyin(values);
+        rt->run(g);
+        const auto result = y->copyout<float>();
+        const int widthSum[] = {6, 12, 18, 14};
+        const int taps[] = {2, 3, 3, 2};
+        for (size_t i = 0; i < result.size(); ++i)
+            EXPECT_EQ(result[i], widthSum[i % 4] * taps[i / 4 % 4] *
+                                     (rank == 5 ? taps[i / 16 % 4] : 1));
     }
 }
 TEST(GeneratedInfiniOpsTest, LogBasesAndSpatialViews) {

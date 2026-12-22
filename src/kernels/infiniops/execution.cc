@@ -126,6 +126,22 @@ Step Registry::prepare(const std::string &name, const NamedValues &values,
                                    : std::get_if<bool>(&it->second.second);
         IT_ASSERT(training && !*training,
                   "NativeBatchNorm requires training=false for inference");
+        const auto tensor = [&](const char *key) {
+            const auto entry = values.find(key);
+            return entry == values.end()
+                       ? nullptr
+                       : std::get_if<TensorView>(&entry->second.second);
+        };
+        const auto *input = tensor("input");
+        IT_ASSERT(input && input->shape().size() >= 2,
+                  "NativeBatchNorm requires a channel dimension");
+        for (const auto *key : {"running_mean", "running_var"}) {
+            const auto *stat = tensor(key);
+            IT_ASSERT(stat && stat->shape().size() == 1 &&
+                          stat->size(0) == input->size(1),
+                      "NativeBatchNorm requires running_mean and running_var "
+                      "of shape [C]");
+        }
     }
     if (name == "FlashAttnWithKvcache")
         IT_ASSERT(!values.count("k") && !values.count("v"),

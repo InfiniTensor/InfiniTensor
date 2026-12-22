@@ -1,4 +1,5 @@
 #include "operators/conv.h"
+#include <limits>
 
 namespace infini {
 
@@ -51,21 +52,28 @@ vector<int> ConvBaseObj::getOpAttrVector() const {
     return {type.underlying(), c, f, r, s, ph, pw, sh, sw, dh, dw};
 }
 
-void ConvObj::setAuxilaryAttributes(PaddingMode mode) {
-    const Tensor &input = inputs[0];
-    const Tensor &weight = inputs[1];
-    n = input->getDims()[0], c = input->getDims()[1], h = input->getDims()[2],
-    w = input->getDims()[3], f = weight->getDims()[0], r = weight->getDims()[2],
-    s = weight->getDims()[3];
-    if (mode == PaddingMode::Same) {
-        int oh = h / sh;
-        int ow = w / sw;
-        ph = (h - oh * sh + (r - sh) * dh) / 2;
-        pw = (w - ow * sw + (s - sw) * dw) / 2;
-    } else if (mode == PaddingMode::Valid) {
-        ph = pw = 0;
+namespace {
+int convExtent(int64_t input, int64_t kernel, int stride, int dilation,
+               ConvBaseObj::PaddingMode mode, int &pad, bool &extra) {
+    IT_ASSERT(input > 0 && kernel > 0 && stride > 0 && dilation > 0);
+    const auto effective = (kernel - 1) * dilation + 1;
+    if (mode == ConvBaseObj::PaddingMode::Same) {
+        const auto total =
+            std::max<int64_t>(0, effective - (input - 1) % stride - 1);
+        IT_ASSERT(total / 2 <= std::numeric_limits<int>::max());
+        pad = total / 2;
+        extra = total % 2;
+    } else if (mode == ConvBaseObj::PaddingMode::Valid) {
+        pad = 0;
     }
+    const auto padded = input + 2LL * pad + extra;
+    IT_ASSERT(pad >= 0 && padded >= effective,
+              "Effective convolution kernel exceeds padded input");
+    const auto extent = (padded - effective) / stride + 1;
+    IT_ASSERT(extent <= std::numeric_limits<int>::max());
+    return extent;
 }
+} // namespace
 
 ConvObj::ConvObj(GraphObj *graph, Tensor input, Tensor weight, Tensor output,
                  int ph, int pw, int sh, int sw, int dh, int dw, Tensor bias,
@@ -74,7 +82,6 @@ ConvObj::ConvObj(GraphObj *graph, Tensor input, Tensor weight, Tensor output,
                   input, weight, act) {
     if (bias)
         IT_TODO_HALT();
-    setAuxilaryAttributes(PaddingMode::Other);
     IT_ASSERT(checkValid(graph));
 }
 
@@ -85,58 +92,24 @@ ConvObj::ConvObj(GraphObj *graph, Tensor input, Tensor weight, Tensor output,
                   input, weight, act) {
     if (bias)
         IT_TODO_HALT();
-    setAuxilaryAttributes(mode);
     IT_ASSERT(checkValid(graph));
 }
 
 optional<vector<Shape>> ConvObj::inferShape(const TensorVec &inputs) {
-    const auto &input = inputs[0], &weight = inputs[1];
-    n = input->getDims()[0];
-    c = input->getDims()[1];
-    h = input->getDims()[2];
-    w = input->getDims()[3];
-    f = weight->getDims()[0];
-    r = weight->getDims()[2];
-    s = weight->getDims()[3];
-    int on = n, oc = f;
-    int oh = 0, ow = 0;
-    // For NCHW+FCRS layout, C of input is divisable by C of weight
-    IT_ASSERT(input->getDims()[1] % weight->getDims()[1] == 0);
-    // Set padding size
-    if (padding == PaddingMode::Same) {
-        oh = h / sh;
-        ow = w / sw;
-    } else {
-        oh = (h + 2 * ph - (r - 1) * dh - 1) / sh + 1;
-        ow = (w + 2 * pw - (s - 1) * dw - 1) / sw + 1;
-    }
-    return {{{on, oc, oh, ow}}};
-}
-
-void Conv3dObj::setAuxilaryAttributes(PaddingMode mode) {
-    const Tensor &input = inputs[0];
-    const Tensor &weight = inputs[1];
-    n = input->getDims()[0];
-    c = input->getDims()[1];
-    d = input->getDims()[2];
-    h = input->getDims()[3];
-    w = input->getDims()[4];
-    f = weight->getDims()[0];
-    q = weight->getDims()[2];
-    r = weight->getDims()[3];
-    s = weight->getDims()[4];
-    if (mode == PaddingMode::Same) {
-        int od = d / sd;
-        int oh = h / sh;
-        int ow = w / sw;
-        pd = (d - od * sd + (q - sd) * dd) / 2;
-        ph = (h - oh * sh + (r - sh) * dh) / 2;
-        pw = (w - ow * sw + (s - sw) * dw) / 2;
-    } else if (mode == PaddingMode::Valid) {
-        pd = 0;
-        ph = 0;
-        pw = 0;
-    }
+    const auto x = inputs[0]->getDims(), weight = inputs[1]->getDims();
+    IT_ASSERT(x.size() == 4 && weight.size() == x.size());
+    n = x[0];
+    c = x[1];
+    f = weight[0];
+    IT_ASSERT(c > 0 && weight[1] > 0 && c % weight[1] == 0 &&
+              f % (c / weight[1]) == 0);
+    h = x[2];
+    w = x[3];
+    r = weight[2];
+    s = weight[3];
+    const int oh = convExtent(h, r, sh, dh, padding, ph, extraPadding[0]);
+    const int ow = convExtent(w, s, sw, dw, padding, pw, extraPadding[1]);
+    return {{{n, f, oh, ow}}};
 }
 
 Conv3dObj::Conv3dObj(GraphObj *graph, Tensor input, Tensor weight,
@@ -147,7 +120,6 @@ Conv3dObj::Conv3dObj(GraphObj *graph, Tensor input, Tensor weight,
       pd(pd), sd(sd), dd(dd) {
     if (bias)
         IT_TODO_HALT();
-    setAuxilaryAttributes(PaddingMode::Other);
     IT_ASSERT(checkValid(graph));
 }
 
@@ -159,7 +131,6 @@ Conv3dObj::Conv3dObj(GraphObj *graph, Tensor input, Tensor weight,
       sd(sd), dd(dd) {
     if (bias)
         IT_TODO_HALT();
-    setAuxilaryAttributes(mode);
     IT_ASSERT(checkValid(graph));
 }
 
@@ -182,35 +153,23 @@ string Conv3dObj::toString() const {
 }
 
 optional<vector<Shape>> Conv3dObj::inferShape(const TensorVec &inputs) {
-    const auto &input = inputs[0];
-    const auto &weight = inputs[1];
-    n = input->getDims()[0];
-    c = input->getDims()[1];
-    d = input->getDims()[2];
-    h = input->getDims()[3];
-    w = input->getDims()[4];
-    f = weight->getDims()[0];
-    q = weight->getDims()[2];
-    r = weight->getDims()[3];
-    s = weight->getDims()[4];
-    int on = n;
-    int oc = f;
-    int od = 0;
-    int oh = 0;
-    int ow = 0;
-    // For NCDHW+FCQRS layout, C of input is divisable by C of weight.
-    IT_ASSERT(input->getDims()[1] % weight->getDims()[1] == 0);
-    // Set padding size.
-    if (padding == PaddingMode::Same) {
-        od = d / sd;
-        oh = h / sh;
-        ow = w / sw;
-    } else {
-        od = (d + 2 * pd - (q - 1) * dd - 1) / sd + 1;
-        oh = (h + 2 * ph - (r - 1) * dh - 1) / sh + 1;
-        ow = (w + 2 * pw - (s - 1) * dw - 1) / sw + 1;
-    }
-    return {{{on, oc, od, oh, ow}}};
+    const auto x = inputs[0]->getDims(), weight = inputs[1]->getDims();
+    IT_ASSERT(x.size() == 5 && weight.size() == x.size());
+    n = x[0];
+    c = x[1];
+    f = weight[0];
+    IT_ASSERT(c > 0 && weight[1] > 0 && c % weight[1] == 0 &&
+              f % (c / weight[1]) == 0);
+    d = x[2];
+    q = weight[2];
+    const int od = convExtent(d, q, sd, dd, padding, pd, extraPadding[0]);
+    h = x[3];
+    w = x[4];
+    r = weight[3];
+    s = weight[4];
+    const int oh = convExtent(h, r, sh, dh, padding, ph, extraPadding[1]);
+    const int ow = convExtent(w, s, sw, dw, padding, pw, extraPadding[2]);
+    return {{{n, f, od, oh, ow}}};
 }
 
 ConvTransposed2dObj::ConvTransposed2dObj(GraphObj *graph, Tensor input,

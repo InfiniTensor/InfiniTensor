@@ -1,5 +1,6 @@
 #pragma once
 #include "core/operator.h"
+#include <array>
 
 namespace infini {
 /**
@@ -14,14 +15,13 @@ namespace infini {
  * Convolutions have three attributes, called padding, stride, and dilation.
  * Padding is assigned by padding mode or padding size. Padding mode must be
  * Other, Same, or Valid (see the definition of enum class PaddingMode). Same
- * means the output has the same shape as the input. Valid means padding size is
- * 0. Other means padding size is assigned by value ph and pw, denoting the
- * padding size along height dimension and weight dimension, respectively.
- * Stride is assigned by sh and sw, denoting the stride along height dimension
- * and weight dimension, respectively.
- * Dilation is assigned by dh and dw, denoting the dilation along height
- * dimension and weight dimension, respectively.
- * See
+ * rounds input/stride up, with odd padding placed at the end. Valid means
+ * padding size is 0. Other means padding size is assigned by value ph and pw,
+ * denoting the padding size along height dimension and weight dimension,
+ * respectively. Stride is assigned by sh and sw, denoting the stride along
+ * height dimension and weight dimension, respectively. Dilation is assigned by
+ * dh and dw, denoting the dilation along height dimension and weight dimension,
+ * respectively. See
  * https://towardsdatascience.com/types-of-convolutions-in-deep-learning-717013397f4d
  * for a detailed explanation of convolution.
  *
@@ -41,6 +41,8 @@ class ConvBaseObj : public OperatorObj {
     int sh, sw;
     int dh, dw;
     PaddingMode padding;
+    // SAME_UPPER may need one more trailing element per spatial axis.
+    std::array<bool, 3> extraPadding{};
     // Auxiliary attributes. Descripitions stand on a forward perspective,
     // i.e., convTransposed2d is not regarded as the backward of conv2d.
     int n;    // batch size
@@ -102,6 +104,7 @@ class ConvBaseObj : public OperatorObj {
     PaddingMode getPaddingMode() const { return padding; }
     pair<int, int> inferPaddingSize() const;
 
+    const auto &getExtraPadding() const { return extraPadding; }
     int getDh() const { return dh; }
     int getDw() const { return dw; }
     int getPh() const { return ph; }
@@ -125,11 +128,6 @@ class ConvBaseObj : public OperatorObj {
 
   private:
     vector<int> getOpAttrVector() const override;
-    /**
-     * @brief Set the Auxilary Attributes: nchwrfs and padding (ph, pw) if
-     * padding mode is set. This function should be called in constructor.
-     */
-    virtual void setAuxilaryAttributes(PaddingMode mode) = 0;
 };
 
 class ConvObj : public ConvBaseObj {
@@ -146,9 +144,6 @@ class ConvObj : public ConvBaseObj {
 
     optional<vector<Shape>> inferShape(const TensorVec &inputs) override;
     int getNumGroups() const override { return c / getChannelPerGroup(); }
-
-  private:
-    void setAuxilaryAttributes(PaddingMode mode) override;
 };
 
 class Conv3dObj : public ConvBaseObj {
@@ -183,7 +178,6 @@ class Conv3dObj : public ConvBaseObj {
 
   private:
     vector<int> getWorkloadVector() const override;
-    void setAuxilaryAttributes(PaddingMode mode) override;
 };
 
 class ConvBackwardFilterObj : public ConvBaseObj {
@@ -206,7 +200,7 @@ class ConvBackwardFilterObj : public ConvBaseObj {
     int getNumGroups() const override { return c / getChannelPerGroup(); }
 
   private:
-    void setAuxilaryAttributes(PaddingMode mode) override;
+    void setAuxilaryAttributes(PaddingMode mode);
 };
 
 class ConvTransposed2dObj : public ConvBaseObj {
@@ -233,7 +227,7 @@ class ConvTransposed2dObj : public ConvBaseObj {
     std::pair<int, int> getOutputPadding() const { return {oph, opw}; }
 
   private:
-    void setAuxilaryAttributes(PaddingMode mode) override;
+    void setAuxilaryAttributes(PaddingMode mode);
 };
 
 class ConvTransposed2dNHWCObj : public ConvBaseObj {
@@ -259,7 +253,7 @@ class ConvTransposed2dNHWCObj : public ConvBaseObj {
     int getNumGroups() const override { return group; }
 
   private:
-    void setAuxilaryAttributes(PaddingMode mode) override;
+    void setAuxilaryAttributes(PaddingMode mode);
 };
 
 } // namespace infini

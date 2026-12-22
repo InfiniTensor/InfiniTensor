@@ -90,10 +90,57 @@ void materialize(Builder &builder, TensorView src, TensorView dst) {
     else
         builder.emit("Cast", storageView(src), storageView(dst));
 }
+// Share a zero-filled, strided copy between trailing padding and dilated
+// filters.
+TensorView expandCpu(Builder &builder, const RuntimeObj *runtime,
+                     const Tensor &src, const Shape &dims,
+                     const std::vector<int64_t> &spacing = {}) {
+    auto expanded = temporary(builder, runtime, dims, src->getDType());
+    if (builder.isPlanning())
+        return expanded;
+    auto ptr = expanded.data();
+    const auto bytes = expanded.numel() * src->getDType().getSize();
+    builder.plan.steps.push_back(
+        {[ptr, bytes](const Handle &) { std::memset(ptr, 0, bytes); }, false,
+         "Zero"});
+    TensorView::Strides steps(expanded.strides().begin(),
+                              expanded.strides().end());
+    for (size_t i = 0; i < spacing.size(); ++i)
+        steps[i + 2] *= spacing[i];
+    const auto source = view(src, runtime);
+    materialize(builder, source,
+                TensorView{ptr, source.shape(), expanded.dtype(),
+                           expanded.device(), steps});
+    return expanded;
+}
+
+// SDK convolutions take symmetric pads. Materialize only the unmatched tail.
+TensorView convolutionInput(Builder &builder, const RuntimeObj *runtime,
+                            const Ref<ConvBaseObj> &op) {
+    const auto &extra = op->getExtraPadding();
+    const auto x = op->getInputs(0);
+    const auto input = view(x, runtime);
+    if (std::none_of(extra.begin(), extra.end(), [](bool v) { return v; }))
+        return input;
+    auto dims = x->getDims();
+    std::vector<int64_t> pads;
+    for (size_t i = dims.size(); i-- > 2;) {
+        IT_ASSERT(!extra[i - 2] || dims[i] < std::numeric_limits<int>::max());
+        dims[i] += extra[i - 2];
+        pads.insert(pads.end(), {0, extra[i - 2]});
+    }
+    if (input.device().type() == ::infini::rt::Device::Type::kCpu)
+        return expandCpu(builder, runtime, x, dims);
+    auto padded = temporary(builder, runtime, dims, x->getDType());
+    builder.emit("Pad", input, pads, std::string("constant"), 0.0, padded);
+    return padded;
+}
+
 // The CPU SDK exposes ungrouped, unit-dilation convolutions. Split contiguous
 // channel groups and scatter the taps into a zero-filled kernel when needed.
 void cpuConvolution(Builder &builder, const RuntimeObj *runtime,
-                    const Operator &node, const char *name, int groups,
+                    const Operator &node, const TensorView &input,
+                    const char *name, int groups,
                     const std::vector<int64_t> &stride,
                     const std::vector<int64_t> &pad,
                     const std::vector<int64_t> &dilation) {
@@ -112,22 +159,7 @@ void cpuConvolution(Builder &builder, const RuntimeObj *runtime,
             IT_ASSERT(extent > 0 && extent <= std::numeric_limits<int>::max());
             dims[i + 2] = extent;
         }
-        auto expanded = temporary(builder, runtime, dims, dtype);
-        if (builder.isPlanning())
-            return expanded;
-        auto ptr = expanded.data();
-        const auto bytes = expanded.numel() * dtype.getSize();
-        builder.plan.steps.push_back(
-            {[ptr, bytes](const Handle &) { std::memset(ptr, 0, bytes); },
-             false, "Zero"});
-        TensorView::Strides steps(expanded.strides().begin(),
-                                  expanded.strides().end());
-        for (size_t i = 0; i < dilation.size(); ++i)
-            steps[i + 2] *= dilation[i];
-        builder.emit("Cast", view(w, runtime),
-                     TensorView{ptr, view(w, runtime).shape(), expanded.dtype(),
-                                expanded.device(), steps});
-        return expanded;
+        return expandCpu(builder, runtime, w, dims, dilation);
     }();
     if (builder.isPlanning())
         return;
@@ -137,18 +169,20 @@ void cpuConvolution(Builder &builder, const RuntimeObj *runtime,
                      stride, pad, out);
     };
     if (groups == 1)
-        return emit(view(x, runtime), weights, view(y, runtime));
+        return emit(input, weights, view(y, runtime));
     const auto block = [&](TensorView t, size_t i, bool filter) {
-        TensorView::Shape shape(t.shape().begin(), t.shape().end());
-        const auto batches = filter ? 1 : shape[0];
-        if (!filter)
-            shape[0] = 1;
-        shape[filter ? 0 : 1] /= groups;
+        IT_ASSERT(t.shape().size() == stride.size() + 2);
+        const auto batches = filter ? 1 : t.size(0);
+        TensorView::Shape shape;
+        shape.push_back(filter ? t.size(0) / groups : 1);
+        shape.push_back(filter ? t.size(1) : t.size(1) / groups);
+        for (size_t axis = 2; axis < t.shape().size(); ++axis)
+            shape.push_back(t.size(axis));
         const auto bytes = t.numel() / batches / groups * dtype.getSize();
         return TensorView{static_cast<uint8_t *>(t.data()) + i * bytes, shape,
                           t.dtype(), t.device()};
     };
-    const auto input = view(x, runtime), output = view(y, runtime);
+    const auto output = view(y, runtime);
     for (size_t n = 0; n < input.size(0); ++n)
         for (int g = 0; g < groups; ++g) {
             const size_t i = n * groups + g;
@@ -352,16 +386,16 @@ bool lower(const Operator &node, const RuntimeObj *runtime, Builder &builder) {
     }
     if (type == OpType::Conv || type == OpType::Conv3d) {
         std::vector<int64_t> stride, pad, dilation;
-        int groups;
-        ActType activation;
+        const auto conv = as<ConvBaseObj>(node);
+        const auto x = convolutionInput(builder, runtime, conv);
+        const auto groups = conv->getNumGroups();
+        const auto activation = conv->getAct();
         if (type == OpType::Conv) {
             const auto op = as<ConvObj>(node);
             const auto [ph, pw, sh, sw, dh, dw] = op->getPadStrideDilation();
             stride = {sh, sw};
             pad = {ph, pw};
             dilation = {dh, dw};
-            groups = op->getNumGroups();
-            activation = op->getAct();
         } else {
             const auto op = as<Conv3dObj>(node);
             const auto [pd, ph, pw, sd, sh, sw, dd, dh, dw] =
@@ -369,17 +403,15 @@ bool lower(const Operator &node, const RuntimeObj *runtime, Builder &builder) {
             stride = {sd, sh, sw};
             pad = {pd, ph, pw};
             dilation = {dd, dh, dw};
-            groups = op->getNumGroups();
-            activation = op->getAct();
         }
         // The default ATen CPU SDK exports rank-specific convolutions.
         const auto cpuOp = type == OpType::Conv ? "ThnnConv2d" : "SlowConv3d";
-        if (input(0).device().type() == ::infini::rt::Device::Type::kCpu &&
+        if (x.device().type() == ::infini::rt::Device::Type::kCpu &&
             Registry::instance().contains(cpuOp)) {
-            cpuConvolution(builder, runtime, node, cpuOp, groups, stride, pad,
-                           dilation);
+            cpuConvolution(builder, runtime, node, x, cpuOp, groups, stride,
+                           pad, dilation);
         } else {
-            builder.emit("Convolution", input(0), input(1),
+            builder.emit("Convolution", x, input(1),
                          std::optional<TensorView>{}, stride, pad, dilation,
                          false, std::vector<int64_t>(stride.size(), 0),
                          int64_t(groups), output());
@@ -537,9 +569,8 @@ bool lower(const Operator &node, const RuntimeObj *runtime, Builder &builder) {
         }
         auto ptr = op->getInputs(0)->getRawDataPtr<uint8_t *>() +
                    offset * op->getDType().getSize();
-        auto sliced =
-            makeInfiniOpsTensor(ptr, shape, toInfiniOpsDataType(op->getDType()),
-                                runtime, viewStrides);
+        TensorView sliced{ptr, shape, toInfiniOpsDataType(op->getDType()),
+                          toInfiniOpsDevice(runtime), viewStrides};
         materialize(builder, sliced, output());
         return true;
     }

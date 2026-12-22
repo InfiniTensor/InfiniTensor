@@ -131,20 +131,30 @@ class TestInfiniOpsBindings(unittest.TestCase):
 
     def test_batch_norm_rejects_updates_to_running_statistics(self):
         self.require_operators("NativeBatchNorm")
-        for training in (False, True):
+        for training, mean_len, var_len in (
+                (False, 1, 1), (True, 1, 1), (False, 0, 1),
+                (False, 1, 0), (False, 2, 1), (False, 1, 2)):
             h = self.handler()
             x = h.tensor([2, 1, 1, 1], TensorProto.FLOAT)
-            mean, var = [h.tensor([1], TensorProto.FLOAT) for _ in range(2)]
-            for t in (x, mean, var):
+            inputs = {"input": [x]}
+            for key, length in (("running_mean", mean_len), ("running_var", var_len)):
+                if length:
+                    inputs[key] = [h.tensor([length], TensorProto.FLOAT)]
+            for (t,) in inputs.values():
                 t.set_input()
             y = h.tensor([2, 1, 1, 1], TensorProto.FLOAT)
             y.set_output()
             h.infini_op(
-                "NativeBatchNorm", {"input": [x], "running_mean": [mean], "running_var": [var]},
+                "NativeBatchNorm", inputs,
                 {"out": [y], "save_mean": [h.tensor([1], TensorProto.FLOAT)],
                  "save_invstd": [h.tensor([1], TensorProto.FLOAT)]},
                 {"training": training, "momentum": 0.1, "eps": 1e-5})
             h.data_malloc()
+            if mean_len != 1 or var_len != 1:
+                with self.assertRaisesRegex(RuntimeError, "running_mean and running_var"):
+                    h.run()
+                continue
+            mean, var = inputs["running_mean"][0], inputs["running_var"][0]
             x.copyin_float([3, 7])
             mean.copyin_float([1])
             var.copyin_float([4])
