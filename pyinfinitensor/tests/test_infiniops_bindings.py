@@ -141,7 +141,7 @@ class TestInfiniOpsBindings(unittest.TestCase):
                     inputs[key] = h.tensor([length], TensorProto.FLOAT)
             for t in inputs.values():
                 t.set_input()
-            y = h.tensor([1, 3, 1, 1], TensorProto.FLOAT)
+            y = h.tensor([1, lengths.get("out", 3), 1, 1], TensorProto.FLOAT)
             y.set_output()
             saved = {key: [h.tensor([lengths.get(key, 0)], TensorProto.FLOAT)]
                      for key in ("save_mean", "save_invstd")}
@@ -167,7 +167,7 @@ class TestInfiniOpsBindings(unittest.TestCase):
 
         for key, length in (("training", True), ("running_mean", None), ("running_var", None),
                             ("running_mean", 1), ("running_var", 1), ("weight", 1), ("bias", 1),
-                            ("save_mean", 3), ("save_invstd", 3)):
+                            ("out", 4), ("save_mean", 3), ("save_invstd", 3)):
             with self.subTest(key=key, length=length):
                 h, _, _ = prepare(**{key: length})
                 with self.assertRaisesRegex(RuntimeError, key):

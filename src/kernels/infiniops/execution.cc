@@ -135,6 +135,9 @@ Step Registry::prepare(const std::string &name, const NamedValues &values,
         const auto *input = tensor("input");
         IT_ASSERT(input && input->shape().size() >= 2,
                   "NativeBatchNorm requires a channel dimension");
+        const auto *out = tensor("out");
+        IT_ASSERT(out && out->shape() == input->shape(),
+                  "NativeBatchNorm requires out to match the input shape");
         const auto isVector = [&](const char *key, size_t length) {
             const auto *t = tensor(key);
             return t && t->shape().size() == 1 && t->size(0) == length;
